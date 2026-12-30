@@ -708,6 +708,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 paint.color = Color.WHITE; paint.style = Paint.Style.FILL; paint.textSize = 19f; paint.textAlign = Paint.Align.CENTER
                 canvas.drawText(botoes[i], bx + wBotao / 2f, height - 54f, paint)
             }
+            
 
             if (fimDeJogo != null) {
                 paint.color = Color.argb(210, 0, 0, 0); paint.style = Paint.Style.FILL
