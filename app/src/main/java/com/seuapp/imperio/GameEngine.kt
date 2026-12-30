@@ -9,764 +9,1172 @@ import android.view.SurfaceView
 import java.util.PriorityQueue
 import kotlin.math.*
 
-enum class TipoTerreno(val caminhavel: Boolean) {
-    GRAMA(true),
-    ESTRADA(true),
-    FAZENDA(true),
-    FLORESTA(false),
-    MINA_OURO(false),
-    ARBUSTO(false),
-    BASE_JOGADOR(false),
-    BASE_INIMIGO(false),
-    QUARTEL_JOGADOR(false),
-    QUARTEL_INIMIGO(false),
-    TORRE_JOGADOR(false)
-}
+class GameEngine(context: Context) : SurfaceView(context), Runnable {
 
-data class Celula(val x: Int, val y: Int, var terreno: TipoTerreno = TipoTerreno.GRAMA, var recurso: Int = 0)
+    private var thread: Thread? = null
+    @Volatile private var isPlaying = false
+    private val holder: SurfaceHolder = getHolder()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-class MapaGrid(val largura: Int = 28, val altura: Int = 28, val tileW: Float = 140f, val tileH: Float = 70f) {
-    val grade = Array(largura) { x -> Array(altura) { y -> Celula(x, y) } }
+    // Dimensões do Mundo e Projeção Isométrica 2.5D
+    private val mapCols = 40
+    private val mapRows = 40
+    private val baseTileW = 128f
+    private val baseTileH = 64f
+    private var zoom = 1.0f
+    private var camX = 0f
+    private var camY = 0f
 
-    init { gerarMapa() }
+    // Gestos e Toque
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var isDragging = false
+    private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
 
-    private fun gerarMapa() {
-        for (x in 0 until largura) {
-            for (y in 0 until altura) {
-                if ((x > 6 || y > 6) && (x < largura - 7 || y < altura - 7)) {
-                    when ((0..100).random()) {
-                        in 0..13 -> { grade[x][y].terreno = TipoTerreno.FLORESTA; grade[x][y].recurso = 150 }
-                        in 14..17 -> { grade[x][y].terreno = TipoTerreno.MINA_OURO; grade[x][y].recurso = 300 }
-                        in 18..21 -> { grade[x][y].terreno = TipoTerreno.ARBUSTO; grade[x][y].recurso = 120 }
+    // Recursos do Jogador e da IA
+    private var comida = 200
+    private var madeira = 200
+    private var ouro = 100
+    private var popAtual = 3
+    private var popMax = 5
+
+    private var iaComida = 200
+    private var iaMadeira = 200
+    private var iaOuro = 100
+    private var iaTimer = 0f
+
+    // Entidades e Mapa
+    private val grid = Array(mapCols) { IntArray(mapRows) } // 0=Grama, 1=Bloqueado
+    private val recursos = mutableListOf<Recurso>()
+    private val predios = mutableListOf<Predio>()
+    private val unidades = mutableListOf<Unidade>()
+    private val projeteis = mutableListOf<Projetil>()
+
+    // Estado de Seleção e Construção
+    private var unidadeSelecionada: Unidade? = null
+    private var predioSelecionado: Predio? = null
+    private var modoConstrucao: TipoPredio? = null
+    private var mensagemAviso = ""
+    private var avisoTimer = 0f
+
+    // Botões de Interface (HUD)
+    private val botoesHud = mutableListOf<BotaoHud>()
+    private var minimapaRect = RectF()
+
+    // Gerenciador de Sprites PNG com remoção de fundo branco
+    private val spriteManager = SpriteManager(context)
+
+    init {
+        iniciarMapa()
+    }
+
+    private fun iniciarMapa() {
+        recursos.clear()
+        predios.clear()
+        unidades.clear()
+        projeteis.clear()
+
+        for (x in 0 until mapCols) {
+            for (y in 0 until mapRows) {
+                grid[x][y] = 0
+            }
+        }
+
+        // Base do Jogador (Canto Superior Esquerdo)
+        adicionarPredio(Predio(TipoPredio.CENTRO_VILA, 5, 5, true, 1000, 1000))
+        adicionarUnidade(Unidade(TipoUnidade.ALDEAO, 7.5f, 6.5f, true, 40, 40))
+        adicionarUnidade(Unidade(TipoUnidade.ALDEAO, 6.5f, 7.5f, true, 40, 40))
+        adicionarUnidade(Unidade(TipoUnidade.ALDEAO, 8.0f, 7.5f, true, 40, 40))
+
+        // Recursos iniciais do Jogador
+        for (i in 0..5) {
+            recursos.add(Recurso(TipoRecurso.ARVORE, 2 + (i % 3), 9 + (i / 3), 150))
+            recursos.add(Recurso(TipoRecurso.ARBUSTO, 9 + (i % 3), 3 + (i / 3), 125))
+        }
+        recursos.add(Recurso(TipoRecurso.MINA_OURO, 3, 12, 500))
+        recursos.add(Recurso(TipoRecurso.MINA_OURO, 12, 3, 500))
+
+        // Base da IA Inimiga (Canto Inferior Direito)
+        adicionarPredio(Predio(TipoPredio.CENTRO_VILA, 32, 32, false, 1000, 1000))
+        adicionarUnidade(Unidade(TipoUnidade.ALDEAO, 30.5f, 31.5f, false, 40, 40))
+        adicionarUnidade(Unidade(TipoUnidade.ALDEAO, 31.5f, 30.5f, false, 40, 40))
+        adicionarUnidade(Unidade(TipoUnidade.SOLDADO, 29.5f, 29.5f, false, 60, 60))
+
+        // Recursos da IA
+        for (i in 0..5) {
+            recursos.add(Recurso(TipoRecurso.ARVORE, 35 + (i % 3), 28 + (i / 3), 150))
+            recursos.add(Recurso(TipoRecurso.ARBUSTO, 28 + (i % 3), 35 + (i / 3), 125))
+        }
+        recursos.add(Recurso(TipoRecurso.MINA_OURO, 36, 25, 500))
+
+        // Florestas e Ouro no Centro do Mapa
+        for (i in 0..8) {
+            recursos.add(Recurso(TipoRecurso.ARVORE, 18 + (i % 3), 18 + (i / 3), 150))
+        }
+        recursos.add(Recurso(TipoRecurso.MINA_OURO, 16, 22, 600))
+        recursos.add(Recurso(TipoRecurso.MINA_OURO, 22, 16, 600))
+
+        atualizarPopulacao()
+    }
+
+    override fun run() {
+        var lastTime = System.nanoTime()
+        while (isPlaying) {
+            val now = System.nanoTime()
+            val dt = ((now - lastTime) / 1_000_000_000.0f).coerceAtMost(0.05f)
+            lastTime = now
+
+            update(dt)
+            draw()
+        }
+    }
+
+    private fun update(dt: Float) {
+        if (avisoTimer > 0f) avisoTimer -= dt
+
+        // Atualizar Unidades
+        val unidadesMortas = mutableListOf<Unidade>()
+        for (u in unidades) {
+            if (u.hp <= 0) {
+                unidadesMortas.add(u)
+                continue
+            }
+            if (u.cooldownAtaque > 0f) u.cooldownAtaque -= dt
+
+            // Combate Automático de Unidades Militares
+            if (u.tipo != TipoUnidade.ALDEAO && u.alvoUnidade == null && u.alvoPredio == null) {
+                val inimigo = unidades.firstOrNull { it.isJogador != u.isJogador && dist(u.x, u.y, it.x, it.y) <= u.alcance + 3f }
+                if (inimigo != null) {
+                    u.alvoUnidade = inimigo
+                } else {
+                    val predioInimigo = predios.firstOrNull { it.isJogador != u.isJogador && dist(u.x, u.y, it.gx + 1f, it.gy + 1f) <= u.alcance + 4f }
+                    if (predioInimigo != null) u.alvoPredio = predioInimigo
+                }
+            }
+
+            // Executar Ação da Unidade
+            when {
+                u.alvoUnidade != null -> {
+                    val alvo = u.alvoUnidade!!
+                    if (alvo.hp <= 0) {
+                        u.alvoUnidade = null
+                    } else {
+                        val d = dist(u.x, u.y, alvo.x, alvo.y)
+                        if (d <= u.alcance) {
+                            u.caminho.clear()
+                            if (u.cooldownAtaque <= 0f) {
+                                u.cooldownAtaque = 1.2f
+                                if (u.tipo == TipoUnidade.ARQUEIRO) {
+                                    projeteis.add(Projetil(u.x, u.y, alvo.x, alvo.y, u.dano, u.isJogador))
+                                } else {
+                                    alvo.hp -= u.dano
+                                }
+                            }
+                        } else if (u.caminho.isEmpty()) {
+                            moverUnidadePara(u, alvo.x, alvo.y)
+                        }
+                    }
+                }
+                u.alvoPredio != null -> {
+                    val alvo = u.alvoPredio!!
+                    if (alvo.hp <= 0) {
+                        u.alvoPredio = null
+                    } else {
+                        val cx = alvo.gx + alvo.tamanho / 2f
+                        val cy = alvo.gy + alvo.tamanho / 2f
+                        val d = dist(u.x, u.y, cx, cy)
+                        if (d <= u.alcance + 1.2f) {
+                            u.caminho.clear()
+                            if (u.cooldownAtaque <= 0f) {
+                                u.cooldownAtaque = 1.3f
+                                if (u.tipo == TipoUnidade.ARQUEIRO) {
+                                    projeteis.add(Projetil(u.x, u.y, cx, cy, u.dano, u.isJogador))
+                                } else {
+                                    alvo.hp -= u.dano
+                                }
+                            }
+                        } else if (u.caminho.isEmpty()) {
+                            moverUnidadePara(u, cx, cy)
+                        }
+                    }
+                }
+                u.tipo == TipoUnidade.ALDEAO && u.alvoRecurso != null -> {
+                    processarColetaAldeao(u, dt)
+                }
+            }
+
+            // Seguir Caminho A*
+            if (u.caminho.isNotEmpty()) {
+                val proximo = u.caminho.first()
+                val dx = proximo.first - u.x
+                val dy = proximo.second - u.y
+                val d = hypot(dx, dy)
+                if (d < 0.1f) {
+                    u.x = proximo.first
+                    u.y = proximo.second
+                    u.caminho.removeAt(0)
+                } else {
+                    val vel = u.velocidade * dt
+                    u.x += (dx / d) * vel
+                    u.y += (dy / d) * vel
+                }
+            }
+        }
+        if (unidadesMortas.isNotEmpty()) {
+            unidades.removeAll(unidadesMortas)
+            if (unidadeSelecionada in unidadesMortas) unidadeSelecionada = null
+            atualizarPopulacao()
+        }
+
+        // Atualizar Prédios e Torres Defensivas
+        val prediosDestruidos = mutableListOf<Predio>()
+        for (p in predios) {
+            if (p.hp <= 0) {
+                prediosDestruidos.add(p)
+                liberarGridPredio(p)
+                continue
+            }
+            if (p.tipo == TipoPredio.TORRE) {
+                if (p.cooldownAtaque > 0f) p.cooldownAtaque -= dt
+                if (p.cooldownAtaque <= 0f) {
+                    val cx = p.gx + 0.5f
+                    val cy = p.gy + 0.5f
+                    val alvo = unidades.firstOrNull { it.isJogador != p.isJogador && dist(cx, cy, it.x, it.y) <= 6.5f }
+                    if (alvo != null) {
+                        p.cooldownAtaque = 1.4f
+                        projeteis.add(Projetil(cx, cy, alvo.x, alvo.y, 14, p.isJogador))
                     }
                 }
             }
         }
-        for (i in 2..6) { grade[i][5].terreno = TipoTerreno.ESTRADA; grade[5][i].terreno = TipoTerreno.ESTRADA }
-        ocuparArea(2, 2, 2, 2, TipoTerreno.BASE_JOGADOR)
-        ocuparArea(largura - 4, altura - 4, 2, 2, TipoTerreno.BASE_INIMIGO)
-    }
-
-    fun ocuparArea(x0: Int, y0: Int, w: Int, h: Int, tipo: TipoTerreno) {
-        for (x in x0 until (x0 + w).coerceAtMost(largura)) {
-            for (y in y0 until (y0 + h).coerceAtMost(altura)) {
-                grade[x][y].terreno = tipo
-            }
-        }
-    }
-
-    fun podeAndar(x: Int, y: Int): Boolean =
-        x in 0 until largura && y in 0 until altura && grade[x][y].terreno.caminhavel
-
-    fun gridParaIso(gx: Float, gy: Float): PointF {
-        val sx = (gx - gy) * (tileW / 2f)
-        val sy = (gx + gy) * (tileH / 2f)
-        return PointF(sx, sy)
-    }
-
-    fun isoParaGrid(sx: Float, sy: Float): PointF {
-        val gx = (sx / (tileW / 2f) + sy / (tileH / 2f)) / 2f
-        val gy = (sy / (tileH / 2f) - sx / (tileW / 2f)) / 2f
-        return PointF(gx, gy)
-    }
-}
-
-data class Ponto(val x: Int, val y: Int)
-
-private class NoAStar(val p: Ponto, val pai: NoAStar?, val g: Int, val h: Int) : Comparable<NoAStar> {
-    val f: Int get() = g + h
-    override fun compareTo(other: NoAStar): Int = this.f - other.f
-}
-
-object Pathfinder {
-    fun encontrarCaminho(mapa: MapaGrid, inicio: Ponto, destino: Ponto): List<Ponto> {
-        val alvo = if (mapa.podeAndar(destino.x, destino.y)) destino
-        else vizinhoLivreMaisProximo(mapa, inicio, destino) ?: return emptyList()
-
-        val abertos = PriorityQueue<NoAStar>()
-        val fechados = HashSet<Ponto>()
-        abertos.add(NoAStar(inicio, null, 0, dist(inicio, alvo)))
-
-        val dirs = listOf(
-            Ponto(0, -1), Ponto(0, 1), Ponto(-1, 0), Ponto(1, 0),
-            Ponto(-1, -1), Ponto(1, -1), Ponto(-1, 1), Ponto(1, 1)
-        )
-
-        while (abertos.isNotEmpty()) {
-            val atual = abertos.poll() ?: break
-            if (atual.p == alvo) {
-                val lista = mutableListOf<Ponto>()
-                var n: NoAStar? = atual
-                while (n?.pai != null) { lista.add(n.p); n = n.pai }
-                return lista.reversed()
-            }
-            fechados.add(atual.p)
-            for (d in dirs) {
-                val v = Ponto(atual.p.x + d.x, atual.p.y + d.y)
-                if (v in fechados || !mapa.podeAndar(v.x, v.y)) continue
-                val ng = atual.g + if (d.x != 0 && d.y != 0) 14 else 10
-                if (abertos.none { it.p == v && it.g <= ng }) abertos.add(NoAStar(v, atual, ng, dist(v, alvo)))
-            }
-        }
-        return emptyList()
-    }
-
-    fun vizinhoLivreMaisProximo(mapa: MapaGrid, origem: Ponto, alvo: Ponto): Ponto? {
-        var melhor: Ponto? = null
-        var menor = Int.MAX_VALUE
-        for (dx in -1..1) for (dy in -1..1) {
-            val nx = alvo.x + dx; val ny = alvo.y + dy
-            if (mapa.podeAndar(nx, ny)) {
-                val d = dist(origem, Ponto(nx, ny))
-                if (d < menor) { menor = d; melhor = Ponto(nx, ny) }
-            }
-        }
-        return melhor
-    }
-
-    private fun dist(a: Ponto, b: Ponto): Int = (abs(a.x - b.x) + abs(a.y - b.y)) * 10
-}
-
-enum class TipoUnidade { ALDEAO, SOLDADO, ARQUEIRO }
-enum class EstadoUnidade { PARADO, MOVENDO, COLETANDO, ENTREGANDO, ATACANDO }
-
-class Unidade(val ehJogador: Boolean, val tipo: TipoUnidade, var gx: Float, var gy: Float) {
-    var vidaMax: Int = when (tipo) { TipoUnidade.ALDEAO -> 45; TipoUnidade.SOLDADO -> 110; TipoUnidade.ARQUEIRO -> 70 }
-    var vida: Int = vidaMax
-    val dano: Int = when (tipo) { TipoUnidade.ALDEAO -> 4; TipoUnidade.SOLDADO -> 18; TipoUnidade.ARQUEIRO -> 14 }
-    val alcanceGrid: Float = if (tipo == TipoUnidade.ARQUEIRO) 4.5f else 1.3f
-    val velocidadeGrid: Float = if (tipo == TipoUnidade.ALDEAO) 1.9f else 2.2f
-
-    var selecionada = false
-    var estado = EstadoUnidade.PARADO
-    var caminho: MutableList<Ponto> = mutableListOf()
-    var alvoRecurso: Ponto? = null
-    var tipoCarregado: TipoTerreno? = null
-    var cargaAtual = 0
-    var timerAcao = 0f
-    var animacao = 0f
-    var alvoInimigo: Unidade? = null
-    var atacandoBaseInimiga = false
-}
-
-class TorreDefesa(val gx: Float, val gy: Float) {
-    var timerTiro = 0f
-    val alcance = 5.5f
-    val dano = 15
-}
-
-class Projetil(var gx: Float, var gy: Float, val destGx: Float, val destGy: Float) { var ativo = true }
-
-// Gerenciador automático de Sprites PNG (carrega da pasta drawable e remove fundo branco se houver)
-class SpriteManager(private val context: Context) {
-    private val cache = mutableMapOf<String, Bitmap?>()
-
-    fun obter(nome: String): Bitmap? {
-        if (cache.containsKey(nome)) return cache[nome]
-        val resId = context.resources.getIdentifier(nome, "drawable", context.packageName)
-        if (resId == 0) {
-            cache[nome] = null
-            return null
-        }
-        val original = BitmapFactory.decodeResource(context.resources, resId) ?: return null
-        val limpo = removerFundoBranco(original)
-        cache[nome] = limpo
-        return limpo
-    }
-
-    private fun removerFundoBranco(src: Bitmap): Bitmap {
-        val w = src.width; val h = src.height
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val r = Color.red(c); val g = Color.green(c); val b = Color.blue(c)
-            if (r > 235 && g > 235 && b > 235) pixels[i] = Color.TRANSPARENT
-        }
-        return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
-    }
-}
-
-class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
-    private var thread: Thread? = null
-    @Volatile private var rodando = false
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val path = Path()
-    private val sprites = SpriteManager(context)
-
-    private val mapa = MapaGrid(28, 28, 140f, 70f)
-    private val unidades = mutableListOf<Unidade>()
-    private val torres = mutableListOf<TorreDefesa>()
-    private val projeteis = mutableListOf<Projetil>()
-
-    private var comida = 160; private var madeira = 200; private var ouro = 120
-    private var vidaBaseJogador = 1000; private var temQuartelJogador = false
-    private var fazendasCriadas = 0
-
-    private var comidaIA = 150; private var madeiraIA = 150; private var ouroIA = 100
-    private var vidaBaseInimiga = 1000; private var temQuartelInimigo = false
-    private var timerIA = 0f
-
-    private var camX = -450f; private var camY = -40f
-    private var zoom = 1.0f
-    private var toqueInicialX = 0f; private var toqueInicialY = 0f
-    private var arrastandoCamera = false
-    private var mensagemTela = "Use 2 dedos para Zoom e construa Torres para defender!"
-    private var timerMensagem = 4.5f
-    private var fimDeJogo: String? = null
-
-    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScale(detector: ScaleGestureDetector): Boolean {
-            zoom = (zoom * detector.scaleFactor).coerceIn(0.65f, 2.1f)
-            return true
-        }
-    })
-
-    init { holder.addCallback(this); iniciarPartida() }
-
-    private fun iniciarPartida() {
-        unidades.clear(); torres.clear(); projeteis.clear(); fazendasCriadas = 0
-        unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f, 2.5f))
-        unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f, 3.5f))
-        unidades.add(Unidade(true, TipoUnidade.SOLDADO, 3.5f, 5.5f))
-
-        val f = (mapa.largura - 5).toFloat()
-        unidades.add(Unidade(false, TipoUnidade.ALDEAO, f, f))
-        unidades.add(Unidade(false, TipoUnidade.ALDEAO, f + 1f, f))
-        unidades.add(Unidade(false, TipoUnidade.SOLDADO, f, f + 1f))
-    }
-
-    fun retomar() { rodando = true; thread = Thread(this); thread?.start() }
-    fun pausar() { rodando = false; thread?.join() }
-    override fun surfaceCreated(holder: SurfaceHolder) {}
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (camX == -450f) camX = -width / 2f + 120f
-    }
-    override fun surfaceDestroyed(holder: SurfaceHolder) { pausar() }
-
-    override fun run() {
-        var ultimoTempo = System.nanoTime()
-        while (rodando) {
-            val agora = System.nanoTime()
-    private fun atualizar(dt: Float) {
-        if (timerMensagem > 0f) timerMensagem -= dt
-        timerIA += dt
-        if (timerIA >= 3.8f) { timerIA = 0f; executarTurnoIA() }
-
-        for (t in torres) {
-            t.timerTiro += dt
-            if (t.timerTiro >= 1.2f) {
-                val alvo = unidades.firstOrNull { !it.ehJogador && it.vida > 0 && hypot(it.gx - t.gx, it.gy - t.gy) <= t.alcance }
-                if (alvo != null) {
-                    t.timerTiro = 0f
-                    alvo.vida -= t.dano
-                    projeteis.add(Projetil(t.gx, t.gy, alvo.gx, alvo.gy))
-                }
-            }
+        if (prediosDestruidos.isNotEmpty()) {
+            predios.removeAll(prediosDestruidos)
+            if (predioSelecionado in prediosDestruidos) predioSelecionado = null
+            atualizarPopulacao()
         }
 
-        for (p in projeteis) {
-            val dx = p.destGx - p.gx; val dy = p.destGy - p.gy
-            val dist = hypot(dx, dy)
-            if (dist < 0.3f) p.ativo = false
-            else { p.gx += (dx / dist) * 8.0f * dt; p.gy += (dy / dist) * 8.0f * dt }
-        }
-        projeteis.removeAll { !it.ativo }
-
-        val mortos = mutableListOf<Unidade>()
-        for (u in unidades) {
-            if (u.vida <= 0) { mortos.add(u); continue }
-            u.animacao += dt * 8f
-
-            if (u.caminho.isNotEmpty()) {
-                val alvo = u.caminho.first()
-                val ax = alvo.x + 0.5f; val ay = alvo.y + 0.5f
-                val dx = ax - u.gx; val dy = ay - u.gy
-                val dist = hypot(dx, dy)
-                if (dist < 0.12f) {
-                    u.gx = ax; u.gy = ay; u.caminho.removeAt(0)
+        // Atualizar Projéteis (Flechas)
+        val projeteisRemover = mutableListOf<Projetil>()
+        for (proj in projeteis) {
+            val dx = proj.tx - proj.x
+            val dy = proj.ty - proj.y
+            val d = hypot(dx, dy)
+            if (d < 0.25f) {
+                val alvoU = unidades.firstOrNull { it.isJogador != proj.isJogador && dist(proj.tx, proj.ty, it.x, it.y) < 0.8f }
+                if (alvoU != null) {
+                    alvoU.hp -= proj.dano
                 } else {
-                    u.gx += (dx / dist) * u.velocidadeGrid * dt
-                    u.gy += (dy / dist) * u.velocidadeGrid * dt
+                    val alvoP = predios.firstOrNull { it.isJogador != proj.isJogador && dist(proj.tx, proj.ty, it.gx + 1f, it.gy + 1f) < 1.5f }
+                    if (alvoP != null) alvoP.hp -= proj.dano
                 }
-                continue
+                projeteisRemover.add(proj)
+            } else {
+                val vel = 12f * dt
+                proj.x += (dx / d) * vel
+                proj.y += (dy / d) * vel
             }
+        }
+        projeteis.removeAll(projeteisRemover)
 
-            when (u.estado) {
-                EstadoUnidade.MOVENDO -> u.estado = EstadoUnidade.PARADO
-                EstadoUnidade.COLETANDO -> {
-                    val recPos = u.alvoRecurso
-                    if (recPos != null && mapa.grade[recPos.x][recPos.y].recurso > 0) {
-                        val cel = mapa.grade[recPos.x][recPos.y]
-                        u.timerAcao += dt
-                        if (u.timerAcao >= 1.7f) {
-                            u.timerAcao = 0f
-                            val extraido = min(15, cel.recurso)
-                            if (cel.terreno != TipoTerreno.FAZENDA) cel.recurso -= extraido
-                            u.cargaAtual += extraido; u.tipoCarregado = cel.terreno
-                            if (cel.recurso <= 0 && cel.terreno != TipoTerreno.FAZENDA) cel.terreno = TipoTerreno.GRAMA
-                            u.estado = EstadoUnidade.ENTREGANDO
-                            val baseDestino = if (u.ehJogador) Ponto(2, 2) else Ponto(mapa.largura - 4, mapa.altura - 4)
-                            u.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(u.gx.toInt(), u.gy.toInt()), baseDestino).toMutableList()
-                        }
-                    } else u.estado = EstadoUnidade.PARADO
-                }
-                EstadoUnidade.ENTREGANDO -> {
-                    if (u.ehJogador) {
-                        when (u.tipoCarregado) {
-                            TipoTerreno.FLORESTA -> madeira += u.cargaAtual
-                            TipoTerreno.MINA_OURO -> ouro += u.cargaAtual
-                            TipoTerreno.ARBUSTO, TipoTerreno.FAZENDA -> comida += u.cargaAtual
-                            else -> {}
+        // Remover Recursos Esgotados
+        recursos.removeAll { it.quantidade <= 0 }
+
+        // Atualizar Inteligência Artificial Inimiga
+        atualizarIA(dt)
+    }
+
+    private fun processarColetaAldeao(u: Unidade, dt: Float) {
+        val rec = u.alvoRecurso ?: return
+        if (rec.quantidade <= 0) {
+            u.alvoRecurso = recursos
+                .filter { it.tipo == rec.tipo && it.quantidade > 0 }
+                .minByOrNull { dist(u.x, u.y, it.gx + 0.5f, it.gy + 0.5f) }
+            return
+        }
+
+        val centro = predios
+            .filter { it.isJogador == u.isJogador && it.tipo == TipoPredio.CENTRO_VILA }
+            .minByOrNull { dist(u.x, u.y, it.gx + 1f, it.gy + 1f) }
+
+        if (u.cargaAtual >= 10) {
+            if (centro != null) {
+                val cx = centro.gx + 1f
+                val cy = centro.gy + 1f
+                if (dist(u.x, u.y, cx, cy) <= 2.2f) {
+                    u.caminho.clear()
+                    if (u.isJogador) {
+                        when (u.tipoCarga) {
+                            TipoRecurso.ARVORE -> madeira += u.cargaAtual
+                            TipoRecurso.ARBUSTO, TipoRecurso.FAZENDA -> comida += u.cargaAtual
+                            TipoRecurso.MINA_OURO -> ouro += u.cargaAtual
                         }
                     } else {
-                        when (u.tipoCarregado) {
-                            TipoTerreno.FLORESTA -> madeiraIA += u.cargaAtual
-                            TipoTerreno.MINA_OURO -> ouroIA += u.cargaAtual
-                            TipoTerreno.ARBUSTO, TipoTerreno.FAZENDA -> comidaIA += u.cargaAtual
-                            else -> {}
+                        when (u.tipoCarga) {
+                            TipoRecurso.ARVORE -> iaMadeira += u.cargaAtual
+                            TipoRecurso.ARBUSTO, TipoRecurso.FAZENDA -> iaComida += u.cargaAtual
+                            TipoRecurso.MINA_OURO -> iaOuro += u.cargaAtual
                         }
                     }
                     u.cargaAtual = 0
-                    val recPos = u.alvoRecurso
-                    if (recPos != null && (mapa.grade[recPos.x][recPos.y].recurso > 0 || mapa.grade[recPos.x][recPos.y].terreno == TipoTerreno.FAZENDA)) {
-                        u.estado = EstadoUnidade.COLETANDO
-                        u.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(u.gx.toInt(), u.gy.toInt()), recPos).toMutableList()
-                    } else u.estado = EstadoUnidade.PARADO
-                }
-                EstadoUnidade.ATACANDO -> {
-                    u.timerAcao += dt
-                    val inimigo = u.alvoInimigo
-                    if (inimigo != null && inimigo.vida > 0) {
-                        val d = hypot(inimigo.gx - u.gx, inimigo.gy - u.gy)
-                        if (d <= u.alcanceGrid) {
-                            if (u.timerAcao >= 1.1f) {
-                                u.timerAcao = 0f; inimigo.vida -= u.dano
-                                if (u.tipo == TipoUnidade.ARQUEIRO) projeteis.add(Projetil(u.gx, u.gy, inimigo.gx, inimigo.gy))
-                            }
-                        } else {
-                            u.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(u.gx.toInt(), u.gy.toInt()), Ponto(inimigo.gx.toInt(), inimigo.gy.toInt())).toMutableList()
-                        }
-                    } else if (u.atacandoBaseInimiga) {
-                        if (u.timerAcao >= 1.1f) {
-                            u.timerAcao = 0f
-                            val ax = if (u.ehJogador) (mapa.largura - 3f) else 3f
-                            val ay = if (u.ehJogador) (mapa.altura - 3f) else 3f
-                            if (u.tipo == TipoUnidade.ARQUEIRO) projeteis.add(Projetil(u.gx, u.gy, ax, ay))
-                            if (u.ehJogador) {
-                                vidaBaseInimiga -= u.dano
-                                if (vidaBaseInimiga <= 0) fimDeJogo = "VITÓRIA! Império Inimigo destruído!"
-                            } else {
-                                vidaBaseJogador -= u.dano
-                                if (vidaBaseJogador <= 0) fimDeJogo = "DERROTA! Sua base foi destruída."
-                            }
-                        }
-                    } else u.estado = EstadoUnidade.PARADO
-                }
-                EstadoUnidade.PARADO -> {
-                    if (u.tipo != TipoUnidade.ALDEAO) {
-                        val alvoProximo = unidades.firstOrNull {
-                            it.ehJogador != u.ehJogador && it.vida > 0 && hypot(it.gx - u.gx, it.gy - u.gy) <= u.alcanceGrid + 1.5f
-                        }
-                        if (alvoProximo != null) { u.alvoInimigo = alvoProximo; u.estado = EstadoUnidade.ATACANDO }
-                    }
+                } else if (u.caminho.isEmpty()) {
+                    moverUnidadePara(u, cx, cy)
                 }
             }
+        } else {
+            val rx = rec.gx + 0.5f
+            val ry = rec.gy + 0.5f
+            if (dist(u.x, u.y, rx, ry) <= 1.5f) {
+                u.caminho.clear()
+                u.timerColeta += dt
+                if (u.timerColeta >= 0.8f) {
+                    u.timerColeta = 0f
+                    val coletado = min(2, rec.quantidade)
+                    rec.quantidade -= coletado
+                    u.cargaAtual += coletado
+                    u.tipoCarga = rec.tipo
+                }
+            } else if (u.caminho.isEmpty()) {
+                moverUnidadePara(u, rx, ry)
+            }
         }
-        unidades.removeAll(mortos)
     }
 
-    private fun executarTurnoIA() {
-        val aldeoesIA = unidades.filter { !it.ehJogador && it.tipo == TipoUnidade.ALDEAO }
-        val soldadosIA = unidades.filter { !it.ehJogador && it.tipo != TipoUnidade.ALDEAO }
+    private fun atualizarIA(dt: Float) {
+        iaTimer += dt
+        if (iaTimer < 2.5f) return
+        iaTimer = 0f
 
-        for (a in aldeoesIA.filter { it.estado == EstadoUnidade.PARADO }) {
-            val inicio = Ponto(a.gx.toInt(), a.gy.toInt())
-            val rec = encontrarRecursoMaisProximo(inicio)
-            if (rec != null) {
-                a.alvoRecurso = rec; a.estado = EstadoUnidade.COLETANDO
-                a.caminho = Pathfinder.encontrarCaminho(mapa, inicio, rec).toMutableList()
-            }
+        for (u in unidades.filter { !it.isJogador && it.tipo == TipoUnidade.ALDEAO && it.alvoRecurso == null }) {
+            val rec = recursos.minByOrNull { dist(u.x, u.y, it.gx + 0.5f, it.gy + 0.5f) }
+            if (rec != null) u.alvoRecurso = rec
         }
-        if (aldeoesIA.size < 5 && comidaIA >= 50) {
-            comidaIA -= 50
-            unidades.add(Unidade(false, TipoUnidade.ALDEAO, (mapa.largura - 5).toFloat(), (mapa.altura - 5).toFloat()))
+
+        if (predios.none { !it.isJogador && it.tipo == TipoPredio.QUARTEL } && iaMadeira >= 100) {
+            iaMadeira -= 100
+            adicionarPredio(Predio(TipoPredio.QUARTEL, 28, 32, false, 600, 600))
         }
-        if (!temQuartelInimigo && madeiraIA >= 100) {
-            madeiraIA -= 100; temQuartelInimigo = true
-            mapa.ocuparArea(mapa.largura - 6, mapa.altura - 4, 2, 2, TipoTerreno.QUARTEL_INIMIGO)
+
+        val quartelIA = predios.firstOrNull { !it.isJogador && it.tipo == TipoPredio.QUARTEL }
+        if (quartelIA != null && iaComida >= 60 && iaOuro >= 20) {
+            iaComida -= 60
+            iaOuro -= 20
+            adicionarUnidade(Unidade(TipoUnidade.SOLDADO, quartelIA.gx - 0.5f, quartelIA.gy + 1f, false, 60, 60))
         }
-        if (temQuartelInimigo && comidaIA >= 60 && ouroIA >= 20) {
-            comidaIA -= 60; ouroIA -= 20
-            val tipo = if ((0..1).random() == 0) TipoUnidade.SOLDADO else TipoUnidade.ARQUEIRO
-            unidades.add(Unidade(false, tipo, (mapa.largura - 6).toFloat(), (mapa.altura - 5).toFloat()))
-        }
+
+        val soldadosIA = unidades.filter { !it.isJogador && it.tipo != TipoUnidade.ALDEAO }
         if (soldadosIA.size >= 4) {
-            for (s in soldadosIA.filter { it.estado == EstadoUnidade.PARADO }) {
-                s.atacandoBaseInimiga = true; s.estado = EstadoUnidade.ATACANDO
-                s.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(s.gx.toInt(), s.gy.toInt()), Ponto(2, 2)).toMutableList()
+            val alvoJogador = predios.firstOrNull { it.isJogador }
+            if (alvoJogador != null) {
+                for (s in soldadosIA) {
+                    if (s.alvoPredio == null && s.alvoUnidade == null) {
+                        s.alvoPredio = alvoJogador
+                    }
+                }
             }
         }
     }
 
-    private fun encontrarRecursoMaisProximo(origem: Ponto): Ponto? {
-        var melhor: Ponto? = null; var menor = Int.MAX_VALUE
-        for (x in 0 until mapa.largura) for (y in 0 until mapa.altura) {
-            val t = mapa.grade[x][y].terreno
-            if (t == TipoTerreno.FLORESTA || t == TipoTerreno.MINA_OURO || t == TipoTerreno.ARBUSTO) {
-                val d = abs(x - origem.x) + abs(y - origem.y)
-                if (d < menor) { menor = d; melhor = Ponto(x, y) }
-            }
-        }
-        return melhor
-    }
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        scaleDetector.onTouchEvent(event)
-        if (scaleDetector.isInProgress) { arrastandoCamera = true; return true }
-
-        val tx = event.x; val ty = event.y
-        when (event.action) {
-            MotionEvent.ACTION_DOWN -> { toqueInicialX = tx; toqueInicialY = ty; arrastandoCamera = false }
-            MotionEvent.ACTION_MOVE -> {
-                val dx = tx - toqueInicialX; val dy = ty - toqueInicialY
-                if (hypot(dx, dy) > 18f) {
-                    arrastandoCamera = true
-                    camX -= dx / zoom; camY -= dy / zoom
-                    toqueInicialX = tx; toqueInicialY = ty
-                }
-            }
-            MotionEvent.ACTION_UP -> {
-                if (fimDeJogo != null) {
-                    fimDeJogo = null; comida = 160; madeira = 200; ouro = 120
-                    vidaBaseJogador = 1000; vidaBaseInimiga = 1000
-                    temQuartelJogador = false; temQuartelInimigo = false
-                    iniciarPartida(); return true
-                }
-                if (!arrastandoCamera) {
-                    val mmTam = 165f; val mmX = width - mmTam - 14f; val mmY = 92f
-                    if (tx in mmX..(mmX + mmTam) && ty in mmY..(mmY + mmTam)) {
-                        val gx = ((tx - mmX) / mmTam) * mapa.largura
-                        val gy = ((ty - mmY) / mmTam) * mapa.altura
-                        val pIso = mapa.gridParaIso(gx, gy)
-                        camX = pIso.x - (width / 2f) / zoom
-                        camY = pIso.y - (height / 2f) / zoom
-                        return true
-                    }
-
-                    if (ty > height - 118f) { tratarCliqueBotaoHUD(tx); return true }
-
-                    val mundoIsoX = (tx / zoom) + camX
-                    val mundoIsoY = (ty / zoom) + camY
-                    val gridPt = mapa.isoParaGrid(mundoIsoX, mundoIsoY)
-                    val gridX = gridPt.x.toInt(); val gridY = gridPt.y.toInt()
-
-                    val tocada = unidades.firstOrNull {
-                        if (!it.ehJogador) false else {
-                            val pIso = mapa.gridParaIso(it.gx, it.gy)
-                            hypot(pIso.x - mundoIsoX, (pIso.y - 18f) - mundoIsoY) < 55f
-                        }
-                    }
-                    if (tocada != null) {
-                        unidades.forEach { it.selecionada = false }
-                        tocada.selecionada = true
-                        mostrarAviso("${tocada.tipo.name} selecionado!")
-                        return true
-                    }
-
-                    val selecionadas = unidades.filter { it.ehJogador && it.selecionada }
-                    if (selecionadas.isNotEmpty() && gridX in 0 until mapa.largura && gridY in 0 until mapa.altura) {
-                        val cel = mapa.grade[gridX][gridY]
-                        val inimigoAlvo = unidades.firstOrNull {
-                            if (it.ehJogador) false else {
-                                val pIso = mapa.gridParaIso(it.gx, it.gy)
-                                hypot(pIso.x - mundoIsoX, (pIso.y - 18f) - mundoIsoY) < 60f
-                            }
-                        }
-                        for (u in selecionadas) {
-                            val inicio = Ponto(u.gx.toInt(), u.gy.toInt())
-                            u.atacandoBaseInimiga = false; u.alvoInimigo = null
-                            if (inimigoAlvo != null) {
-                                u.alvoInimigo = inimigoAlvo; u.estado = EstadoUnidade.ATACANDO
-                                u.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(gridX, gridY)).toMutableList()
-                            } else if (cel.terreno == TipoTerreno.BASE_INIMIGO || cel.terreno == TipoTerreno.QUARTEL_INIMIGO) {
-                                u.atacandoBaseInimiga = true; u.estado = EstadoUnidade.ATACANDO
-                                u.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(gridX, gridY)).toMutableList()
-                            } else if (u.tipo == TipoUnidade.ALDEAO && (cel.terreno == TipoTerreno.FLORESTA || cel.terreno == TipoTerreno.MINA_OURO || cel.terreno == TipoTerreno.ARBUSTO || cel.terreno == TipoTerreno.FAZENDA)) {
-                                u.alvoRecurso = Ponto(gridX, gridY); u.estado = EstadoUnidade.COLETANDO
-                                u.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(gridX, gridY)).toMutableList()
-                            } else {
-                                u.estado = EstadoUnidade.MOVENDO
-                                u.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(gridX, gridY)).toMutableList()
-                            }
-                        }
-                    }
-                }
-            }
-                    return true
-    }
-
-    private fun tratarCliqueBotaoHUD(tx: Float) {
-        when ((tx / (width / 8f)).toInt()) {
-            0 -> { unidades.forEach { it.selecionada = (it.ehJogador && it.tipo != TipoUnidade.ALDEAO) }; mostrarAviso("Exército selecionado!") }
-            1 -> {
-                val livre = unidades.firstOrNull { it.ehJogador && it.tipo == TipoUnidade.ALDEAO && it.estado == EstadoUnidade.PARADO }
-                if (livre != null) {
-                    unidades.forEach { it.selecionada = false }; livre.selecionada = true
-                    mostrarAviso("Aldeão livre selecionado!")
-                } else mostrarAviso("Nenhum aldeão parado!")
-            }
-            2 -> if (comida >= 50) { comida -= 50; unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f, 3.5f)); mostrarAviso("Novo Aldeão!") } else mostrarAviso("Precisa 50 Comida")
-            3 -> if (madeira >= 60 && fazendasCriadas < 6) {
-                madeira -= 60
-                val fx = 1 + (fazendasCriadas % 3); val fy = 4 + (fazendasCriadas / 3); fazendasCriadas++
-                mapa.grade[fx][fy].terreno = TipoTerreno.FAZENDA; mapa.grade[fx][fy].recurso = 9999
-                mostrarAviso("Fazenda construída!")
-            } else mostrarAviso("Precisa 60 Madeira (máx 6)")
-            4 -> if (madeira >= 80 && ouro >= 40 && torres.size < 4) {
-                madeira -= 80; ouro -= 40
-                val txGrid = 5 + torres.size; val tyGrid = 5
-                mapa.grade[txGrid][tyGrid].terreno = TipoTerreno.TORRE_JOGADOR
-                torres.add(TorreDefesa(txGrid + 0.5f, tyGrid + 0.5f))
-                mostrarAviso("Torre de Vigia construída!")
-            } else mostrarAviso("Precisa 80M e 40O (máx 4)")
-            5 -> if (!temQuartelJogador && madeira >= 100) { madeira -= 100; temQuartelJogador = true; mapa.ocuparArea(4, 1, 2, 2, TipoTerreno.QUARTEL_JOGADOR); mostrarAviso("Quartel construído!") } else mostrarAviso("Precisa 100 Madeira")
-            6 -> if (temQuartelJogador && comida >= 60 && ouro >= 20) { comida -= 60; ouro -= 20; unidades.add(Unidade(true, TipoUnidade.SOLDADO, 4.5f, 4.5f)); mostrarAviso("Espadachim pronto!") } else mostrarAviso("Requer Quartel, 60C e 20O")
-            7 -> if (temQuartelJogador && madeira >= 50 && ouro >= 30) { madeira -= 50; ouro -= 30; unidades.add(Unidade(true, TipoUnidade.ARQUEIRO, 4.5f, 4.5f)); mostrarAviso("Arqueiro pronto!") } else mostrarAviso("Requer Quartel, 50M e 30O")
-        }
-    }
-
-
-    private fun mostrarAviso(texto: String) { mensagemTela = texto; timerMensagem = 2.5f }
-    private fun desenharLosango(canvas: Canvas, cx: Float, cy: Float, w: Float, h: Float, cor: Int) {
-        path.reset()
-        path.moveTo(cx, cy); path.lineTo(cx + w / 2f, cy + h / 2f)
-        path.lineTo(cx, cy + h); path.lineTo(cx - w / 2f, cy + h / 2f); path.close()
-        paint.color = cor; paint.style = Paint.Style.FILL
-        canvas.drawPath(path, paint)
-    }
-
-    private fun desenharSpriteCentralizado(canvas: Canvas, bmp: Bitmap, cx: Float, baseY: Float, larguraAlvo: Float) {
-        val escala = larguraAlvo / bmp.width
-        val altAlvo = bmp.height * escala
-        val dst = RectF(cx - larguraAlvo / 2f, baseY - altAlvo, cx + larguraAlvo / 2f, baseY)
-        canvas.drawBitmap(bmp, null, dst, paint)
-    }
-
-    private fun desenhar() {
+    private fun draw() {
+        if (!holder.surface.isValid) return
         val canvas = holder.lockCanvas() ?: return
+
         try {
-            canvas.drawColor(Color.rgb(26, 48, 24))
-            canvas.save()
-            canvas.scale(zoom, zoom)
-            canvas.translate(-camX, -camY)
-            val w = mapa.tileW; val h = mapa.tileH
+            canvas.drawColor(Color.rgb(25, 35, 25))
 
-            for (x in 0 until mapa.largura) for (y in 0 until mapa.altura) {
-                val p = mapa.gridParaIso(x.toFloat(), y.toFloat())
-                val cel = mapa.grade[x][y]
-                val corChao = when (cel.terreno) {
-                    TipoTerreno.ESTRADA -> Color.rgb(165, 138, 95)
-                    TipoTerreno.FAZENDA -> Color.rgb(135, 110, 50)
-                    else -> if ((x + y) % 2 == 0) Color.rgb(86, 148, 66) else Color.rgb(79, 140, 60)
-                }
-                desenharLosango(canvas, p.x, p.y, w, h, corChao)
-
-                if (cel.terreno == TipoTerreno.FAZENDA) {
-                    val bmpFaz = sprites.obter("fazenda")
-                    if (bmpFaz != null) desenharSpriteCentralizado(canvas, bmpFaz, p.x, p.y + h, w)
-                    else {
-                        paint.color = Color.rgb(105, 155, 55); paint.strokeWidth = 4f
-                        for (k in -2..2) {
-                            val ox = k * 11f; val oy = abs(k) * 5.5f
-                            canvas.drawLine(p.x - w / 4f + ox, p.y + h / 4f + oy, p.x + ox, p.y + h / 2f + oy, paint)
-                        }
-                    }
-                }
-            
-
-            for (soma in 0 until (mapa.largura + mapa.altura)) {
-                for (x in 0 until mapa.largura) {
-                    val y = soma - x
-                    if (y !in 0 until mapa.altura) continue
-                    val p = mapa.gridParaIso(x.toFloat(), y.toFloat())
-                    val cx = p.x; val cy = p.y + h / 2f
-
-                    when (mapa.grade[x][y].terreno) {
-                        TipoTerreno.FLORESTA -> {
-                            val bmp = sprites.obter("arvore")
-                            if (bmp != null) desenharSpriteCentralizado(canvas, bmp, cx, cy + 16f, 115f)
-                            else {
-                                paint.style = Paint.Style.FILL
-                                paint.color = Color.argb(65, 0, 0, 0); canvas.drawOval(cx - 10f, cy + 4f, cx + 38f, cy + 22f, paint)
-                                paint.color = Color.rgb(95, 58, 28); canvas.drawRect(cx - 6f, cy - 18f, cx + 6f, cy + 12f, paint)
-                                paint.color = Color.rgb(25, 92, 30); canvas.drawCircle(cx, cy - 30f, 28f, paint)
-                                paint.color = Color.rgb(42, 128, 45); canvas.drawCircle(cx - 7f, cy - 36f, 18f, paint)
-                            }
-                        }
-                        TipoTerreno.MINA_OURO -> {
-                            val bmp = sprites.obter("mina_ouro")
-                            if (bmp != null) desenharSpriteCentralizado(canvas, bmp, cx, cy + 16f, 110f)
-                            else {
-                                paint.style = Paint.Style.FILL
-                                paint.color = Color.rgb(90, 92, 100); canvas.drawOval(cx - 32f, cy - 16f, cx + 32f, cy + 18f, paint)
-                                paint.color = Color.rgb(255, 205, 30)
-                                canvas.drawCircle(cx - 10f, cy - 4f, 10f, paint); canvas.drawCircle(cx + 10f, cy + 2f, 11f, paint)
-                            }
-                        }
-                        TipoTerreno.ARBUSTO -> {
-                            paint.style = Paint.Style.FILL
-                            paint.color = Color.rgb(34, 112, 34); canvas.drawOval(cx - 26f, cy - 12f, cx + 26f, cy + 14f, paint)
-                            paint.color = Color.rgb(235, 38, 48)
-                            canvas.drawCircle(cx - 8f, cy - 2f, 5f, paint); canvas.drawCircle(cx + 8f, cy + 2f, 5f, paint)
-                        }
-                        TipoTerreno.TORRE_JOGADOR -> {
-                            val bmp = sprites.obter("torre")
-                            if (bmp != null) desenharSpriteCentralizado(canvas, bmp, cx, cy + 16f, 115f)
-                            else {
-                                paint.style = Paint.Style.FILL
-                                paint.color = Color.rgb(110, 115, 125); canvas.drawRect(cx - 22f, cy - 75f, cx + 22f, cy + 12f, paint)
-                                paint.color = Color.rgb(35, 110, 225); canvas.drawRect(cx - 26f, cy - 88f, cx + 26f, cy - 72f, paint)
-                            }
-                        }
-                        else -> {}
-                    }
-                }
+            if (camX == 0f && camY == 0f) {
+                camX = width / 2f
+                camY = 120f
             }
 
-            desenharPredioIso(canvas, 3f, 3f, Color.rgb(35, 110, 225), "CENTRO DA VILA", true, sprites.obter("centro_vila"))
-            desenharPredioIso(canvas, (mapa.largura - 3).toFloat(), (mapa.altura - 3).toFloat(), Color.rgb(210, 45, 45), "VILA INIMIGA", true, sprites.obter("centro_vila"))
-            if (temQuartelJogador) desenharPredioIso(canvas, 5f, 2f, Color.rgb(25, 85, 185), "QUARTEL", false, sprites.obter("quartel"))
-            if (temQuartelInimigo) desenharPredioIso(canvas, (mapa.largura - 5).toFloat(), (mapa.altura - 3).toFloat(), Color.rgb(175, 30, 30), "QUARTEL", false, sprites.obter("quartel"))
-
-            for (u in unidades.sortedBy { it.gx + it.gy }) {
-                val p = mapa.gridParaIso(u.gx, u.gy)
-                val ux = p.x; val uy = p.y
-                val balanco = if (u.caminho.isNotEmpty() || u.estado == EstadoUnidade.COLETANDO || u.estado == EstadoUnidade.ATACANDO) sin(u.animacao) * 4f else 0f
-
-                if (u.selecionada) {
-                    paint.color = Color.YELLOW; paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f
-                    canvas.drawOval(ux - 26f, uy - 10f, ux + 26f, uy + 14f, paint)
-                }
-
-                val nomeSprite = when (u.tipo) { TipoUnidade.ALDEAO -> "aldeao"; TipoUnidade.SOLDADO -> "soldado"; TipoUnidade.ARQUEIRO -> "arqueiro" }
-                val bmp = sprites.obter(nomeSprite)
-                if (bmp != null) {
-                    desenharSpriteCentralizado(canvas, bmp, ux, uy + 8f + balanco, 75f)
-                } else {
-                    paint.style = Paint.Style.FILL; paint.color = Color.argb(75, 0, 0, 0)
-                    canvas.drawOval(ux - 14f, uy - 4f, ux + 14f, uy + 8f, paint)
-                    paint.color = if (u.ehJogador) Color.rgb(35, 130, 245) else Color.rgb(225, 50, 50)
-                    canvas.drawRoundRect(ux - 11f, uy - 28f + balanco, ux + 11f, uy - 2f + balanco, 6f, 6f, paint)
-                    paint.color = Color.rgb(245, 200, 160)
-                    canvas.drawCircle(ux, uy - 36f + balanco, 9f, paint)
-                }
-
-                paint.style = Paint.Style.FILL
-                val pct = u.vida.toFloat() / u.vidaMax
-                paint.color = Color.RED; canvas.drawRect(ux - 18f, uy - 58f, ux + 18f, uy - 53f, paint)
-                paint.color = Color.GREEN; canvas.drawRect(ux - 18f, uy - 58f, ux - 18f + (36f * pct), uy - 53f, paint)
-            }
-
-            paint.color = Color.WHITE
-            for (pr in projeteis) {
-                val p = mapa.gridParaIso(pr.gx, pr.gy)
-                canvas.drawCircle(p.x, p.y - 22f, 4f, paint)
-            }
-
-            canvas.restore()
-
-            paint.color = Color.argb(215, 18, 22, 28); paint.style = Paint.Style.FILL
-            canvas.drawRect(0f, 0f, width.toFloat(), 82f, paint)
-            paint.color = Color.WHITE; paint.textSize = 28f; paint.textAlign = Paint.Align.LEFT
-            canvas.drawText("Comida: $comida   Madeira: $madeira   Ouro: $ouro", 24f, 52f, paint)
-            paint.textAlign = Paint.Align.RIGHT
-            canvas.drawText("Vila: $vidaBaseJogador  |  Inimigo: $vidaBaseInimiga", width - 205f, 52f, paint)
-
-            val mmTam = 165f; val mmX = width - mmTam - 14f; val mmY = 92f
-            paint.color = Color.argb(210, 28, 55, 24); canvas.drawRect(mmX, mmY, mmX + mmTam, mmY + mmTam, paint)
-            paint.color = Color.WHITE; paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
-            canvas.drawRect(mmX, mmY, mmX + mmTam, mmY + mmTam, paint)
-            paint.style = Paint.Style.FILL
-            for (u in unidades) {
-                paint.color = if (u.ehJogador) Color.CYAN else Color.RED
-                canvas.drawCircle(mmX + (u.gx / mapa.largura) * mmTam, mmY + (u.gy / mapa.altura) * mmTam, 4f, paint)
-            }
-
-            if (timerMensagem > 0f) {
-                paint.color = Color.YELLOW; paint.textSize = 30f; paint.textAlign = Paint.Align.CENTER
-                canvas.drawText(mensagemTela, width / 2f, 132f, paint)
-            }
-
-            val botoes = listOf("Exército", "Aldeão Livre", "Aldeão 50C", "Fazenda 60M", "Torre 80M/40O", "Quartel 100M", "Espada 60C/20O", "Arco 50M/30O")
-            val wBotao = width / 8f
-            for (i in botoes.indices) {
-                val bx = i * wBotao
-                paint.color = Color.rgb(35, 42, 55); paint.style = Paint.Style.FILL
-                canvas.drawRect(bx + 2f, height - 115f, bx + wBotao - 2f, height - 6f, paint)
-                paint.color = Color.rgb(180, 155, 95); paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
-                canvas.drawRect(bx + 2f, height - 115f, bx + wBotao - 2f, height - 6f, paint)
-                paint.color = Color.WHITE; paint.style = Paint.Style.FILL; paint.textSize = 19f; paint.textAlign = Paint.Align.CENTER
-                canvas.drawText(botoes[i], bx + wBotao / 2f, height - 54f, paint)
-            }
-            
-
-            if (fimDeJogo != null) {
-                paint.color = Color.argb(210, 0, 0, 0); paint.style = Paint.Style.FILL
-                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-                paint.color = Color.YELLOW; paint.textSize = 52f; paint.textAlign = Paint.Align.CENTER
-                canvas.drawText(fimDeJogo!!, width / 2f, height / 2f - 20f, paint)
-                paint.color = Color.WHITE; paint.textSize = 32f
-                canvas.drawText("Toque na tela para jogar novamente", width / 2f, height / 2f + 48f, paint)
-            }
+            desenharMapa(canvas)
+            desenharRecursos(canvas)
+            desenharPredios(canvas)
+            desenharUnidades(canvas)
+            desenharProjeteis(canvas)
+            desenharPreviewConstrucao(canvas)
+            desenharHud(canvas)
         } finally {
             holder.unlockCanvasAndPost(canvas)
         }
     }
 
-    private fun desenharPredioIso(canvas: Canvas, gx: Float, gy: Float, corTime: Int, nome: String, casteloGrande: Boolean, sprite: Bitmap?) {
-        val c = mapa.gridParaIso(gx, gy)
-        val alt = if (casteloGrande) 78f else 56f
-        val larg = if (casteloGrande) 115f else 90f
+    private fun isoToScreen(gx: Float, gy: Float): PointF {
+        val tw = baseTileW * zoom
+        val th = baseTileH * zoom
+        val sx = camX + (gx - gy) * (tw / 2f)
+        val sy = camY + (gx + gy) * (th / 2f)
+        return PointF(sx, sy)
+    }
 
-        if (sprite != null) {
-            desenharSpriteCentralizado(canvas, sprite, c.x, c.y + 45f, larg * 2.2f)
-            paint.color = Color.WHITE; paint.textSize = 22f; paint.textAlign = Paint.Align.CENTER
-            canvas.drawText(nome, c.x, c.y - alt - 50f, paint)
+    private fun screenToIso(sx: Float, sy: Float): PointF {
+        val tw = baseTileW * zoom
+        val th = baseTileH * zoom
+        val adjX = sx - camX
+        val adjY = sy - camY
+        val gx = (adjX / (tw / 2f) + adjY / (th / 2f)) / 2f
+        val gy = (adjY / (th / 2f) - adjX / (tw / 2f)) / 2f
+        return PointF(gx, gy)
+    }
+
+    private fun desenharMapa(canvas: Canvas) {
+        val path = Path()
+        for (x in 0 until mapCols) {
+            for (y in 0 until mapRows) {
+                val p1 = isoToScreen(x.toFloat(), y.toFloat())
+                if (p1.x < -150f || p1.x > width + 150f || p1.y < -150f || p1.y > height + 150f) continue
+
+                val p2 = isoToScreen((x + 1).toFloat(), y.toFloat())
+                val p3 = isoToScreen((x + 1).toFloat(), (y + 1).toFloat())
+                val p4 = isoToScreen(x.toFloat(), (y + 1).toFloat())
+
+                path.reset()
+                path.moveTo(p1.x, p1.y)
+                path.lineTo(p2.x, p2.y)
+                path.lineTo(p3.x, p3.y)
+                path.lineTo(p4.x, p4.y)
+                path.close()
+
+                paint.style = Paint.Style.FILL
+                paint.color = if ((x + y) % 2 == 0) Color.rgb(66, 128, 56) else Color.rgb(60, 120, 50)
+                canvas.drawPath(path, paint)
+
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1f
+                paint.color = Color.argb(35, 0, 0, 0)
+                canvas.drawPath(path, paint)
+            }
+        }
+    }
+
+    private fun desenharRecursos(canvas: Canvas) {
+        for (r in recursos) {
+            val pos = isoToScreen(r.gx + 0.5f, r.gy + 0.5f)
+            if (pos.x < -150f || pos.x > width + 150f || pos.y < -150f || pos.y > height + 150f) continue
+
+            val spriteKey = when (r.tipo) {
+                TipoRecurso.ARVORE -> "arvore"
+                TipoRecurso.MINA_OURO -> "mina_ouro"
+                TipoRecurso.FAZENDA -> "fazenda"
+                TipoRecurso.ARBUSTO -> "arbusto"
+            }
+
+            val bmp = spriteManager.getSprite(spriteKey)
+            if (bmp != null) {
+                val w = 84f * zoom
+                val h = 84f * zoom
+                val dst = RectF(pos.x - w / 2f, pos.y - h * 0.75f, pos.x + w / 2f, pos.y + h * 0.25f)
+                canvas.drawBitmap(bmp, null, dst, null)
+            } else {
+                paint.style = Paint.Style.FILL
+                when (r.tipo) {
+                    TipoRecurso.ARVORE -> {
+                        paint.color = Color.rgb(101, 67, 33)
+                        canvas.drawRect(pos.x - 5f * zoom, pos.y - 20f * zoom, pos.x + 5f * zoom, pos.y, paint)
+                        paint.color = Color.rgb(28, 95, 32)
+                        canvas.drawCircle(pos.x, pos.y - 32f * zoom, 22f * zoom, paint)
+                    }
+                    TipoRecurso.ARBUSTO -> {
+                        paint.color = Color.rgb(45, 130, 50)
+                        canvas.drawCircle(pos.x, pos.y - 10f * zoom, 16f * zoom, paint)
+                        paint.color = Color.rgb(210, 40, 40)
+                        canvas.drawCircle(pos.x - 5f * zoom, pos.y - 12f * zoom, 3f * zoom, paint)
+                        canvas.drawCircle(pos.x + 6f * zoom, pos.y - 8f * zoom, 3f * zoom, paint)
+                    }
+                    TipoRecurso.MINA_OURO -> {
+                        paint.color = Color.rgb(218, 165, 32)
+                        canvas.drawCircle(pos.x, pos.y - 12f * zoom, 20f * zoom, paint)
+                    }
+                    TipoRecurso.FAZENDA -> {
+                        paint.color = Color.rgb(184, 134, 11)
+                        canvas.drawCircle(pos.x, pos.y - 4f * zoom, 24f * zoom, paint)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun desenharPredios(canvas: Canvas) {
+        for (p in predios) {
+            val cx = p.gx + p.tamanho / 2f
+            val cy = p.gy + p.tamanho / 2f
+            val pos = isoToScreen(cx, cy)
+            if (pos.x < -250f || pos.x > width + 250f || pos.y < -250f || pos.y > height + 250f) continue
+
+            if (p == predioSelecionado) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f * zoom
+                paint.color = Color.YELLOW
+                canvas.drawCircle(pos.x, pos.y, 48f * zoom * p.tamanho, paint)
+            }
+
+            val spriteKey = when (p.tipo) {
+                TipoPredio.CENTRO_VILA -> "centro_vila"
+                TipoPredio.QUARTEL -> "quartel"
+                TipoPredio.CASA -> "casa"
+                TipoPredio.TORRE -> "torre"
+                TipoPredio.FAZENDA -> "fazenda"
+            }
+
+            val bmp = spriteManager.getSprite(spriteKey)
+            if (bmp != null) {
+                val size = (70f * p.tamanho) * zoom
+                val dst = RectF(pos.x - size / 2f, pos.y - size * 0.72f, pos.x + size / 2f, pos.y + size * 0.28f)
+                canvas.drawBitmap(bmp, null, dst, null)
+            } else {
+                desenharPredioIso(canvas, p, pos)
+            }
+
+            desenharBarraVida(canvas, pos.x, pos.y - (50f * p.tamanho) * zoom, 60f * zoom, p.hp, p.hpMax, p.isJogador)
+        }
+    }
+
+    private fun desenharPredioIso(canvas: Canvas, p: Predio, pos: PointF) {
+        val corBase = if (p.isJogador) Color.rgb(40, 100, 210) else Color.rgb(200, 45, 45)
+        val corTelhado = if (p.isJogador) Color.rgb(25, 70, 165) else Color.rgb(155, 25, 25)
+        val w = (38f * p.tamanho) * zoom
+        val h = (26f * p.tamanho) * zoom
+
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(185, 175, 155)
+        canvas.drawRect(pos.x - w, pos.y - h, pos.x + w, pos.y + h * 0.4f, paint)
+
+        paint.color = corTelhado
+        val telhado = Path().apply {
+            moveTo(pos.x, pos.y - h * 1.8f)
+            lineTo(pos.x + w * 1.1f, pos.y - h)
+            lineTo(pos.x - w * 1.1f, pos.y - h)
+            close()
+        }
+        canvas.drawPath(telhado, paint)
+
+        paint.color = corBase
+        canvas.drawRect(pos.x - 6f * zoom, pos.y - h * 2.2f, pos.x + 10f * zoom, pos.y - h * 1.8f, paint)
+    }
+
+    private fun desenharUnidades(canvas: Canvas) {
+        for (u in unidades) {
+            val pos = isoToScreen(u.x, u.y)
+            if (pos.x < -100f || pos.x > width + 100f || pos.y < -100f || pos.y > height + 100f) continue
+
+            if (u == unidadeSelecionada) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2.5f * zoom
+                paint.color = Color.GREEN
+                canvas.drawOval(pos.x - 18f * zoom, pos.y - 9f * zoom, pos.x + 18f * zoom, pos.y + 9f * zoom, paint)
+            }
+
+            val spriteKey = when (u.tipo) {
+                TipoUnidade.ALDEAO -> "aldeao"
+                TipoUnidade.SOLDADO -> "soldado"
+                TipoUnidade.ARQUEIRO -> "arqueiro"
+            }
+
+            val bmp = spriteManager.getSprite(spriteKey)
+            if (bmp != null) {
+                val size = 56f * zoom
+                val dst = RectF(pos.x - size / 2f, pos.y - size * 0.85f, pos.x + size / 2f, pos.y + size * 0.15f)
+                canvas.drawBitmap(bmp, null, dst, null)
+            } else {
+                paint.style = Paint.Style.FILL
+                paint.color = if (u.isJogador) Color.rgb(50, 130, 240) else Color.rgb(230, 50, 50)
+                canvas.drawCircle(pos.x, pos.y - 14f * zoom, 11f * zoom, paint)
+
+                paint.color = Color.rgb(245, 210, 175)
+                canvas.drawCircle(pos.x, pos.y - 28f * zoom, 7f * zoom, paint)
+            }
+
+            desenharBarraVida(canvas, pos.x, pos.y - 42f * zoom, 28f * zoom, u.hp, u.hpMax, u.isJogador)
+        }
+    }
+
+    private fun desenharProjeteis(canvas: Canvas) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.WHITE
+        for (proj in projeteis) {
+            val pos = isoToScreen(proj.x, proj.y)
+            canvas.drawCircle(pos.x, pos.y - 15f * zoom, 4f * zoom, paint)
+        }
+    }
+
+    private fun desenharPreviewConstrucao(canvas: Canvas) {
+        val tipo = modoConstrucao ?: return
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(180, 0, 0, 0)
+        canvas.drawRect(width / 2f - 240f, 110f, width / 2f + 240f, 165f, paint)
+        paint.color = Color.YELLOW
+        paint.textSize = 30f
+        paint.textAlign = Paint.Align.CENTER
+        canvas.drawText("Toque no mapa para construir: ${tipo.nome}", width / 2f, 147f, paint)
+    }
+
+    private fun desenharBarraVida(canvas: Canvas, x: Float, y: Float, largura: Float, hp: Int, hpMax: Int, isJogador: Boolean) {
+        val pct = (hp.toFloat() / hpMax.toFloat()).coerceIn(0f, 1f)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.DKGRAY
+        canvas.drawRect(x - largura / 2f, y, x + largura / 2f, y + 6f, paint)
+        paint.color = if (isJogador) Color.GREEN else Color.RED
+        canvas.drawRect(x - largura / 2f, y, x - largura / 2f + largura * pct, y + 6f, paint)
+    }
+
+    private fun desenharHud(canvas: Canvas) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(215, 25, 20, 15)
+        canvas.drawRect(0f, 0f, width.toFloat(), 90f, paint)
+
+        paint.color = Color.WHITE
+        paint.textSize = 30f
+        paint.textAlign = Paint.Align.LEFT
+        val textoRecursos = "Comida: $comida   Madeira: $madeira   Ouro: $ouro   Pop: $popAtual/$popMax"
+        canvas.drawText(textoRecursos, 25f, 56f, paint)
+
+        if (avisoTimer > 0f) {
+            paint.color = Color.rgb(255, 90, 90)
+            paint.textAlign = Paint.Align.CENTER
+            canvas.drawText(mensagemAviso, width / 2f, 195f, paint)
+        }
+
+        val mmSize = 210f
+        minimapaRect.set(width - mmSize - 20f, height - mmSize - 20f, width - 20f, height - 20f)
+        paint.color = Color.argb(220, 20, 45, 20)
+        canvas.drawRect(minimapaRect, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f
+        paint.color = Color.rgb(180, 145, 75)
+        canvas.drawRect(minimapaRect, paint)
+
+        paint.style = Paint.Style.FILL
+        for (r in recursos) {
+            val mx = minimapaRect.left + (r.gx / mapCols.toFloat()) * mmSize
+            val my = minimapaRect.top + (r.gy / mapRows.toFloat()) * mmSize
+            paint.color = if (r.tipo == TipoRecurso.MINA_OURO) Color.YELLOW else Color.rgb(40, 160, 40)
+            canvas.drawCircle(mx, my, 3f, paint)
+        }
+        for (p in predios) {
+            val mx = minimapaRect.left + (p.gx / mapCols.toFloat()) * mmSize
+            val my = minimapaRect.top + (p.gy / mapRows.toFloat()) * mmSize
+            paint.color = if (p.isJogador) Color.CYAN else Color.RED
+            canvas.drawRect(mx - 4f, my - 4f, mx + 4f, my + 4f, paint)
+        }
+        for (u in unidades) {
+            val mx = minimapaRect.left + (u.x / mapCols.toFloat()) * mmSize
+            val my = minimapaRect.top + (u.y / mapRows.toFloat()) * mmSize
+            paint.color = if (u.isJogador) Color.BLUE else Color.MAGENTA
+            canvas.drawCircle(mx, my, 2.5f, paint)
+        }
+
+        botoesHud.clear()
+        var bx = 20f
+        val by = height - 115f
+        val bw = 185f
+        val bh = 95f
+
+        adicionarBotaoHud("Aldeão\nLivre", "ALDEAO_LIVRE", bx, by, bw, bh)
+        bx += bw + 12f
+
+        if (unidadeSelecionada?.tipo == TipoUnidade.ALDEAO) {
+            adicionarBotaoHud("Casa\n30M", "BUILD_CASA", bx, by, bw, bh)
+            bx += bw + 12f
+            adicionarBotaoHud("Quartel\n100M", "BUILD_QUARTEL", bx, by, bw, bh)
+            bx += bw + 12f
+            adicionarBotaoHud("Torre\n80M/40O", "BUILD_TORRE", bx, by, bw, bh)
+            bx += bw + 12f
+            adicionarBotaoHud("Fazenda\n50M", "BUILD_FAZENDA", bx, by, bw, bh)
+        } else if (predioSelecionado?.isJogador == true) {
+            when (predioSelecionado!!.tipo) {
+                TipoPredio.CENTRO_VILA -> {
+                    adicionarBotaoHud("Aldeão\n50C", "TREINAR_ALDEAO", bx, by, bw, bh)
+                }
+                TipoPredio.QUARTEL -> {
+                    adicionarBotaoHud("Soldado\n60C/20O", "TREINAR_SOLDADO", bx, by, bw, bh)
+                    bx += bw + 12f
+                    adicionarBotaoHud("Arqueiro\n40M/45O", "TREINAR_ARQUEIRO", bx, by, bw, bh)
+                }
+                else -> {}
+            }
+        }
+
+        for (b in botoesHud) {
+            paint.style = Paint.Style.FILL
+            paint.color = Color.rgb(65, 45, 28)
+            canvas.drawRoundRect(b.rect, 12f, 12f, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3f
+            paint.color = Color.rgb(200, 165, 85)
+            canvas.drawRoundRect(b.rect, 12f, 12f, paint)
+
+            paint.style = Paint.Style.FILL
+            paint.color = Color.WHITE
+            paint.textSize = 24f
+            paint.textAlign = Paint.Align.CENTER
+            val linhas = b.texto.split("\n")
+            canvas.drawText(linhas[0], b.rect.centerX(), b.rect.centerY() - 6f, paint)
+            if (linhas.size > 1) {
+                paint.color = Color.rgb(255, 220, 120)
+                canvas.drawText(linhas[1], b.rect.centerX(), b.rect.centerY() + 24f, paint)
+            }
+        }
+    }
+
+    private fun adicionarBotaoHud(texto: String, acao: String, x: Float, y: Float, w: Float, h: Float) {
+        botoesHud.add(BotaoHud(texto, acao, RectF(x, y, x + w, y + h)))
+    }
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                lastTouchX = event.x
+                lastTouchY = event.y
+                isDragging = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!scaleDetector.isInProgress) {
+                    val dx = event.x - lastTouchX
+                    val dy = event.y - lastTouchY
+                    if (hypot(event.x - downX, event.y - downY) > 15f) {
+                        isDragging = true
+                    }
+                    if (isDragging) {
+                        camX += dx
+                        camY += dy
+                    }
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!isDragging && !scaleDetector.isInProgress) {
+                    processarClique(event.x, event.y)
+                }
+            }
+        }
+        return true
+    }
+
+    private fun processarClique(sx: Float, sy: Float) {
+        if (minimapaRect.contains(sx, sy)) {
+            val gx = ((sx - minimapaRect.left) / minimapaRect.width()) * mapCols
+            val gy = ((sy - minimapaRect.top) / minimapaRect.height()) * mapRows
+            val tw = baseTileW * zoom
+            val th = baseTileH * zoom
+            camX = width / 2f - (gx - gy) * (tw / 2f)
+            camY = height / 2f - (gx + gy) * (th / 2f)
             return
         }
 
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(75, 0, 0, 0)
-        canvas.drawOval(c.x - larg, c.y - 25f, c.x + larg + 25f, c.y + 45f, paint)
-
-        path.reset()
-        path.moveTo(c.x - larg, c.y); path.lineTo(c.x, c.y + 45f)
-        path.lineTo(c.x, c.y + 45f - alt); path.lineTo(c.x - larg, c.y - alt); path.close()
-        paint.color = Color.rgb(155, 130, 95); canvas.drawPath(path, paint)
-
-        path.reset()
-        path.moveTo(c.x, c.y + 45f); path.lineTo(c.x + larg, c.y)
-        path.lineTo(c.x + larg, c.y - alt); path.lineTo(c.x, c.y + 45f - alt); path.close()
-        paint.color = Color.rgb(115, 92, 65); canvas.drawPath(path, paint)
-
-        path.reset()
-        path.moveTo(c.x, c.y - alt - 45f)
-        path.lineTo(c.x + larg + 12f, c.y - alt + 5f)
-        path.lineTo(c.x, c.y + 52f - alt)
-        path.lineTo(c.x - larg - 12f, c.y - alt + 5f); path.close()
-        paint.color = corTime; canvas.drawPath(path, paint)
-
-        if (casteloGrande) {
-            path.reset()
-            path.moveTo(c.x, c.y - alt - 82f)
-            path.lineTo(c.x + 65f, c.y - alt - 42f)
-            path.lineTo(c.x, c.y - alt - 15f)
-            path.lineTo(c.x - 65f, c.y - alt - 42f); path.close()
-            paint.color = Color.rgb(75, 55, 42); canvas.drawPath(path, paint)
+        for (b in botoesHud) {
+            if (b.rect.contains(sx, sy)) {
+                executarAcaoHud(b.acao)
+                return
+            }
         }
 
-        paint.color = Color.WHITE; paint.textSize = 22f; paint.textAlign = Paint.Align.CENTER
-        canvas.drawText(nome, c.x, c.y - alt - 50f, paint)
+        val iso = screenToIso(sx, sy)
+        val gx = iso.x.toInt()
+        val gy = iso.y.toInt()
+        if (gx !in 0 until mapCols || gy !in 0 until mapRows) return
+
+        if (modoConstrucao != null) {
+            construirNoLocal(modoConstrucao!!, gx, gy)
+            modoConstrucao = null
+            return
+        }
+
+        val uClicada = unidades.firstOrNull { it.isJogador && dist(iso.x, iso.y, it.x, it.y) < 0.9f }
+        if (uClicada != null) {
+            unidadeSelecionada = uClicada
+            predioSelecionado = null
+            return
+        }
+
+        val pClicado = predios.firstOrNull {
+            it.isJogador && gx in it.gx until (it.gx + it.tamanho) && gy in it.gy until (it.gy + it.tamanho)
+        }
+        if (pClicado != null) {
+            predioSelecionado = pClicado
+            unidadeSelecionada = null
+            return
+        }
+
+        val uSel = unidadeSelecionada
+        if (uSel != null) {
+            val inimigoU = unidades.firstOrNull { !it.isJogador && dist(iso.x, iso.y, it.x, it.y) < 1.1f }
+            if (inimigoU != null) {
+                uSel.alvoUnidade = inimigoU
+                uSel.alvoPredio = null
+                uSel.alvoRecurso = null
+                return
+            }
+
+            val inimigoP = predios.firstOrNull {
+                !it.isJogador && gx in it.gx until (it.gx + it.tamanho) && gy in it.gy until (it.gy + it.tamanho)
+            }
+            if (inimigoP != null) {
+                uSel.alvoPredio = inimigoP
+                uSel.alvoUnidade = null
+                uSel.alvoRecurso = null
+                return
+            }
+
+            if (uSel.tipo == TipoUnidade.ALDEAO) {
+                val rec = recursos.firstOrNull { it.gx == gx && it.gy == gy }
+                if (rec != null) {
+                    uSel.alvoRecurso = rec
+                    uSel.alvoUnidade = null
+                    uSel.alvoPredio = null
+                    return
+                }
+            }
+
+            uSel.alvoUnidade = null
+            uSel.alvoPredio = null
+            uSel.alvoRecurso = null
+            moverUnidadePara(uSel, iso.x, iso.y)
+        }
     }
+
+    private fun executarAcaoHud(acao: String) {
+        when (acao) {
+            "ALDEAO_LIVRE" -> {
+                val livre = unidades.firstOrNull {
+                    it.isJogador && it.tipo == TipoUnidade.ALDEAO && it.alvoRecurso == null && it.caminho.isEmpty()
+                }
+                if (livre != null) {
+                    unidadeSelecionada = livre
+                    predioSelecionado = null
+                    val tw = baseTileW * zoom
+                    val th = baseTileH * zoom
+                    camX = width / 2f - (livre.x - livre.y) * (tw / 2f)
+                    camY = height / 2f - (livre.x + livre.y) * (th / 2f)
+                } else {
+                    mostrarAviso("Nenhum aldeão livre!")
+                }
+            }
+            "BUILD_CASA" -> {
+                if (madeira >= 30) modoConstrucao = TipoPredio.CASA else mostrarAviso("Precisa de 30 Madeira")
+            }
+            "BUILD_QUARTEL" -> {
+                if (madeira >= 100) modoConstrucao = TipoPredio.QUARTEL else mostrarAviso("Precisa de 100 Madeira")
+            }
+            "BUILD_TORRE" -> {
+                if (madeira >= 80 && ouro >= 40) modoConstrucao = TipoPredio.TORRE else mostrarAviso("Precisa de 80 Madeira e 40 Ouro")
+            }
+            "BUILD_FAZENDA" -> {
+                if (madeira >= 50) modoConstrucao = TipoPredio.FAZENDA else mostrarAviso("Precisa de 50 Madeira")
+            }
+            "TREINAR_ALDEAO" -> {
+                if (popAtual >= popMax) {
+                    mostrarAviso("Construa mais Casas!")
+                } else if (comida >= 50) {
+                    comida -= 50
+                    val p = predioSelecionado ?: return
+                    adicionarUnidade(Unidade(TipoUnidade.ALDEAO, p.gx + 2.2f, p.gy + 1.5f, true, 40, 40))
+                    atualizarPopulacao()
+                } else {
+                    mostrarAviso("Precisa de 50 Comida")
+                }
+            }
+            "TREINAR_SOLDADO" -> {
+                if (popAtual >= popMax) {
+                    mostrarAviso("Construa mais Casas!")
+                } else if (comida >= 60 && ouro >= 20) {
+                    comida -= 60
+                    ouro -= 20
+                    val p = predioSelecionado ?: return
+                    adicionarUnidade(Unidade(TipoUnidade.SOLDADO, p.gx + 2.2f, p.gy + 1.5f, true, 70, 70))
+                    atualizarPopulacao()
+                } else {
+                    mostrarAviso("Precisa de 60 Comida e 20 Ouro")
+                }
+            }
+            "TREINAR_ARQUEIRO" -> {
+                if (popAtual >= popMax) {
+                    mostrarAviso("Construa mais Casas!")
+                } else if (madeira >= 40 && ouro >= 45) {
+                    madeira -= 40
+                    ouro -= 45
+                    val p = predioSelecionado ?: return
+                    adicionarUnidade(Unidade(TipoUnidade.ARQUEIRO, p.gx + 2.2f, p.gy + 1.5f, true, 45, 45))
+                    atualizarPopulacao()
+                } else {
+                    mostrarAviso("Precisa de 40 Madeira e 45 Ouro")
+                }
+            }
         }
+    }
+    private fun construirNoLocal(tipo: TipoPredio, gx: Int, gy: Int) {
+        if (tipo == TipoPredio.FAZENDA) {
+            if (grid[gx][gy] != 0) {
+                mostrarAviso("Local ocupado!")
+                return
+            }
+            madeira -= 50
+            val fazenda = Recurso(TipoRecurso.FAZENDA, gx, gy, 250)
+            recursos.add(fazenda)
+            unidadeSelecionada?.alvoRecurso = fazenda
+            return
+        }
+
+        val tam = tipo.tamanho
+        if (gx + tam > mapCols || gy + tam > mapRows) {
+            mostrarAviso("Fora do mapa!")
+            return
+        }
+        for (x in gx until gx + tam) {
+            for (y in gy until gy + tam) {
+                if (grid[x][y] != 0) {
+                    mostrarAviso("Terreno bloqueado!")
+                    return
+                }
+            }
+        }
+
+        when (tipo) {
+            TipoPredio.CASA -> {
+                madeira -= 30
+                adicionarPredio(Predio(TipoPredio.CASA, gx, gy, true, 300, 300))
+            }
+            TipoPredio.QUARTEL -> {
+                madeira -= 100
+                adicionarPredio(Predio(TipoPredio.QUARTEL, gx, gy, true, 650, 650))
+            }
+            TipoPredio.TORRE -> {
+                madeira -= 80
+                ouro -= 40
+                adicionarPredio(Predio(TipoPredio.TORRE, gx, gy, true, 550, 550))
+            }
+            else -> {}
+        }
+        atualizarPopulacao()
+    }
+
+    private fun adicionarPredio(p: Predio) {
+        predios.add(p)
+        for (x in p.gx until (p.gx + p.tamanho).coerceAtMost(mapCols)) {
+            for (y in p.gy until (p.gy + p.tamanho).coerceAtMost(mapRows)) {
+                grid[x][y] = 1
+            }
+        }
+    }
+
+    private fun liberarGridPredio(p: Predio) {
+        for (x in p.gx until (p.gx + p.tamanho).coerceAtMost(mapCols)) {
+            for (y in p.gy until (p.gy + p.tamanho).coerceAtMost(mapRows)) {
+                grid[x][y] = 0
+            }
+        }
+    }
+
+    private fun adicionarUnidade(u: Unidade) {
+        unidades.add(u)
+    }
+
+    private fun atualizarPopulacao() {
+        popAtual = unidades.count { it.isJogador }
+        val casas = predios.count { it.isJogador && it.tipo == TipoPredio.CASA }
+        val centros = predios.count { it.isJogador && it.tipo == TipoPredio.CENTRO_VILA }
+        popMax = (centros * 5) + (casas * 5)
+    }
+
+    private fun mostrarAviso(texto: String) {
+        mensagemAviso = texto
+        avisoTimer = 2.5f
+    }
+
+    private fun moverUnidadePara(u: Unidade, destX: Float, destY: Float) {
+        val startX = u.x.toInt().coerceIn(0, mapCols - 1)
+        val startY = u.y.toInt().coerceIn(0, mapRows - 1)
+        val goalX = destX.toInt().coerceIn(0, mapCols - 1)
+        val goalY = destY.toInt().coerceIn(0, mapRows - 1)
+
+        val caminhoTiles = calcularAStar(startX, startY, goalX, goalY)
+        u.caminho.clear()
+        for (t in caminhoTiles) {
+            u.caminho.add(Pair(t.first + 0.5f, t.second + 0.5f))
+        }
+    }
+
+    private fun calcularAStar(sx: Int, sy: Int, gx: Int, gy: Int): List<Pair<Int, Int>> {
+        val open = PriorityQueue<NoAStar>(compareBy { it.f })
+        val closed = Array(mapCols) { BooleanArray(mapRows) }
+        open.add(NoAStar(sx, sy, 0f, hypot((gx - sx).toFloat(), (gy - sy).toFloat()), null))
+
+        var iteracoes = 0
+        while (open.isNotEmpty() && iteracoes < 800) {
+            iteracoes++
+            val atual = open.poll() ?: break
+            if (atual.x == gx && atual.y == gy) {
+                val lista = mutableListOf<Pair<Int, Int>>()
+                var curr: NoAStar? = atual
+                while (curr != null) {
+                    lista.add(0, Pair(curr.x, curr.y))
+                    curr = curr.pai
+                }
+                return lista
+            }
+            closed[atual.x][atual.y] = true
+
+            for (dx in -1..1) {
+                for (dy in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = atual.x + dx
+                    val ny = atual.y + dy
+                    if (nx !in 0 until mapCols || ny !in 0 until mapRows) continue
+                    if (closed[nx][ny]) continue
+                    if (grid[nx][ny] == 1 && !(nx == gx && ny == gy)) continue
+
+                    val custo = if (dx != 0 && dy != 0) 1.41f else 1.0f
+                    val gNovo = atual.g + custo
+                    val hNovo = hypot((gx - nx).toFloat(), (gy - ny).toFloat())
+                    open.add(NoAStar(nx, ny, gNovo, gNovo + hNovo, atual))
+                }
+            }
+        }
+        return listOf(Pair(gx, gy))
+    }
+
+    private fun dist(x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        return hypot(x2 - x1, y2 - y1)
+    }
+
+    fun resume() {
+        isPlaying = true
+        thread = Thread(this)
+        thread?.start()
+    }
+
+    fun pause() {
+        isPlaying = false
+        try {
+            thread?.join()
+        } catch (e: InterruptedException) {
+            e.printStackTrace()
+        }
+    }
+
+    private inner class ScaleListener : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            zoom = (zoom * detector.scaleFactor).coerceIn(0.45f, 2.2f)
+            return true
+        }
+    }
+
+    private class SpriteManager(private val context: Context) {
+        private val cache = mutableMapOf<String, Bitmap?>()
+
+        fun getSprite(nome: String): Bitmap? {
+            if (cache.containsKey(nome)) return cache[nome]
+            val resId = context.resources.getIdentifier(nome, "drawable", context.packageName)
+            if (resId == 0) {
+                cache[nome] = null
+                return null
+            }
+            val original = BitmapFactory.decodeResource(context.resources, resId) ?: run {
+                cache[nome] = null
+                return null
+            }
+            val limpo = removerFundoBranco(original)
+            cache[nome] = limpo
+            return limpo
+        }
+
+        private fun removerFundoBranco(src: Bitmap): Bitmap {
+            val w = src.width
+            val h = src.height
+            val pixels = IntArray(w * h)
+            src.getPixels(pixels, 0, w, 0, 0, w, h)
+            for (i in pixels.indices) {
+                val c = pixels[i]
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                if (r > 235 && g > 235 && b > 235) {
+                    pixels[i] = Color.TRANSPARENT
+                }
+            }
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            out.setPixels(pixels, 0, w, 0, 0, w, h)
+            return out
+        }
+    }
+
+    private enum class TipoRecurso { ARVORE, ARBUSTO, MINA_OURO, FAZENDA }
+
+    private enum class TipoPredio(val nome: String, val tamanho: Int) {
+        CENTRO_VILA("Centro da Vila", 2),
+        QUARTEL("Quartel", 2),
+        CASA("Casa", 1),
+        TORRE("Torre de Vigia", 1),
+        FAZENDA("Fazenda", 1)
+    }
+
+    private enum class TipoUnidade { ALDEAO, SOLDADO, ARQUEIRO }
+
+    private data class Recurso(
+        val tipo: TipoRecurso,
+        val gx: Int,
+        val gy: Int,
+        var quantidade: Int
+    )
+
+    private data class Predio(
+        val tipo: TipoPredio,
+        val gx: Int,
+        val gy: Int,
+        val isJogador: Boolean,
+        var hp: Int,
+        val hpMax: Int,
+        var cooldownAtaque: Float = 0f
+    )
+
+    private data class Unidade(
+        val tipo: TipoUnidade,
+        var x: Float,
+        var y: Float,
+        val isJogador: Boolean,
+        var hp: Int,
+        val hpMax: Int,
+        val velocidade: Float = if (tipo == TipoUnidade.ALDEAO) 2.2f else 2.5f,
+        val dano: Int = when (tipo) {
+            TipoUnidade.ALDEAO -> 3
+            TipoUnidade.SOLDADO -> 12
+            TipoUnidade.ARQUEIRO -> 9
+        },
+        val alcance: Float = if (tipo == TipoUnidade.ARQUEIRO) 4.5f else 1.2f,
+        var cooldownAtaque: Float = 0f,
+        var alvoRecurso: Recurso? = null,
+        var alvoUnidade: Unidade? = null,
+        var alvoPredio: Predio? = null,
+        var cargaAtual: Int = 0,
+        var tipoCarga: TipoRecurso = TipoRecurso.ARVORE,
+        var timerColeta: Float = 0f,
+        val caminho: MutableList<Pair<Float, Float>> = mutableListOf()
+    )
+
+    private data class Projetil(
+        var x: Float,
+        var y: Float,
+        val tx: Float,
+        val ty: Float,
+        val dano: Int,
+        val isJogador: Boolean
+    )
+
+    private data class BotaoHud(
+        val texto: String,
+        val acao: String,
+        val rect: RectF
+    )
+
+    private data class NoAStar(
+        val x: Int,
+        val y: Int,
+        val g: Float,
+        val f: Float,
+        val pai: NoAStar?
+    )
 }
