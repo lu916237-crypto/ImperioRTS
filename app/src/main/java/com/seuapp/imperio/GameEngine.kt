@@ -10,6 +10,8 @@ import kotlin.math.*
 
 enum class TipoTerreno(val caminhavel: Boolean) {
     GRAMA(true),
+    ESTRADA(true),
+    FAZENDA(true),
     FLORESTA(false),
     MINA_OURO(false),
     ARBUSTO(false),
@@ -21,7 +23,7 @@ enum class TipoTerreno(val caminhavel: Boolean) {
 
 data class Celula(val x: Int, val y: Int, var terreno: TipoTerreno = TipoTerreno.GRAMA, var recurso: Int = 0)
 
-class MapaGrid(val largura: Int = 26, val altura: Int = 26, val tamanhoCelula: Float = 96f) {
+class MapaGrid(val largura: Int = 28, val altura: Int = 28, val tileW: Float = 136f, val tileH: Float = 68f) {
     val grade = Array(largura) { x -> Array(altura) { y -> Celula(x, y) } }
 
     init { gerarMapa() }
@@ -29,15 +31,17 @@ class MapaGrid(val largura: Int = 26, val altura: Int = 26, val tamanhoCelula: F
     private fun gerarMapa() {
         for (x in 0 until largura) {
             for (y in 0 until altura) {
-                if ((x > 5 || y > 5) && (x < largura - 6 || y < altura - 6)) {
+                if ((x > 6 || y > 6) && (x < largura - 7 || y < altura - 7)) {
                     when ((0..100).random()) {
-                        in 0..11 -> { grade[x][y].terreno = TipoTerreno.FLORESTA; grade[x][y].recurso = 150 }
-                        in 12..15 -> { grade[x][y].terreno = TipoTerreno.MINA_OURO; grade[x][y].recurso = 300 }
-                        in 16..20 -> { grade[x][y].terreno = TipoTerreno.ARBUSTO; grade[x][y].recurso = 120 }
+                        in 0..13 -> { grade[x][y].terreno = TipoTerreno.FLORESTA; grade[x][y].recurso = 150 }
+                        in 14..17 -> { grade[x][y].terreno = TipoTerreno.MINA_OURO; grade[x][y].recurso = 300 }
+                        in 18..21 -> { grade[x][y].terreno = TipoTerreno.ARBUSTO; grade[x][y].recurso = 120 }
                     }
                 }
             }
         }
+        // Estrada de terra batida perto das bases
+        for (i in 2..6) { grade[i][5].terreno = TipoTerreno.ESTRADA; grade[5][i].terreno = TipoTerreno.ESTRADA }
         ocuparArea(2, 2, 2, 2, TipoTerreno.BASE_JOGADOR)
         ocuparArea(largura - 4, altura - 4, 2, 2, TipoTerreno.BASE_INIMIGO)
     }
@@ -52,6 +56,20 @@ class MapaGrid(val largura: Int = 26, val altura: Int = 26, val tamanhoCelula: F
 
     fun podeAndar(x: Int, y: Int): Boolean =
         x in 0 until largura && y in 0 until altura && grade[x][y].terreno.caminhavel
+
+    // Conversão Lógica (Grid) -> Tela Isométrica (2.5D)
+    fun gridParaIso(gx: Float, gy: Float): PointF {
+        val sx = (gx - gy) * (tileW / 2f)
+        val sy = (gx + gy) * (tileH / 2f)
+        return PointF(sx, sy)
+    }
+
+    // Conversão Tela Isométrica -> Lógica (Grid)
+    fun isoParaGrid(sx: Float, sy: Float): PointF {
+        val gx = (sx / (tileW / 2f) + sy / (tileH / 2f)) / 2f
+        val gy = (sy / (tileH / 2f) - sx / (tileW / 2f)) / 2f
+        return PointF(gx, gy)
+    }
 }
 
 data class Ponto(val x: Int, val y: Int)
@@ -113,12 +131,13 @@ object Pathfinder {
 enum class TipoUnidade { ALDEAO, SOLDADO, ARQUEIRO }
 enum class EstadoUnidade { PARADO, MOVENDO, COLETANDO, ENTREGANDO, ATACANDO }
 
-class Unidade(val ehJogador: Boolean, val tipo: TipoUnidade, var posX: Float, var posY: Float) {
+// Posição das unidades em coordenadas de Grid contínuas (ex: 4.5f, 3.2f)
+class Unidade(val ehJogador: Boolean, val tipo: TipoUnidade, var gx: Float, var gy: Float) {
     var vidaMax: Int = when (tipo) { TipoUnidade.ALDEAO -> 40; TipoUnidade.SOLDADO -> 100; TipoUnidade.ARQUEIRO -> 65 }
     var vida: Int = vidaMax
     val dano: Int = when (tipo) { TipoUnidade.ALDEAO -> 4; TipoUnidade.SOLDADO -> 16; TipoUnidade.ARQUEIRO -> 13 }
-    val alcance: Float = if (tipo == TipoUnidade.ARQUEIRO) 380f else 115f
-    val velocidade: Float = if (tipo == TipoUnidade.ALDEAO) 175f else 195f
+    val alcanceGrid: Float = if (tipo == TipoUnidade.ARQUEIRO) 4.2f else 1.3f
+    val velocidadeGrid: Float = if (tipo == TipoUnidade.ALDEAO) 1.9f else 2.2f
 
     var selecionada = false
     var estado = EstadoUnidade.PARADO
@@ -132,51 +151,52 @@ class Unidade(val ehJogador: Boolean, val tipo: TipoUnidade, var posX: Float, va
     var atacandoBaseInimiga = false
 }
 
-class Projetil(var x: Float, var y: Float, val destinoX: Float, val destinoY: Float) {
-    var ativo = true
-}
+class Projetil(var gx: Float, var gy: Float, val destGx: Float, val destGy: Float) { var ativo = true }
 
 class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback, Runnable {
     private var thread: Thread? = null
     @Volatile private var rodando = false
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val mapa = MapaGrid(26, 26, 96f)
+    private val path = Path()
+    private val mapa = MapaGrid(28, 28, 136f, 68f)
     private val unidades = mutableListOf<Unidade>()
     private val projeteis = mutableListOf<Projetil>()
 
-    private var comida = 150; private var madeira = 150; private var ouro = 100
+    private var comida = 150; private var madeira = 180; private var ouro = 100
     private var vidaBaseJogador = 1000; private var temQuartelJogador = false
+    private var fazendasCriadas = 0
 
     private var comidaIA = 150; private var madeiraIA = 150; private var ouroIA = 100
     private var vidaBaseInimiga = 1000; private var temQuartelInimigo = false
     private var timerIA = 0f
 
-    private var camX = 0f; private var camY = 0f
+    private var camX = -450f; private var camY = -40f
     private var toqueInicialX = 0f; private var toqueInicialY = 0f
     private var arrastandoCamera = false
-    private var mensagemTela = "Toque em um aldeão e mande coletar recursos!"
+    private var mensagemTela = "Visão Isométrica 2.5D! Toque e arraste para explorar."
     private var timerMensagem = 4f
     private var fimDeJogo: String? = null
 
     init { holder.addCallback(this); iniciarPartida() }
 
     private fun iniciarPartida() {
-        unidades.clear(); projeteis.clear()
-        unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f * mapa.tamanhoCelula, 2.5f * mapa.tamanhoCelula))
-        unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f * mapa.tamanhoCelula, 3.5f * mapa.tamanhoCelula))
-        unidades.add(Unidade(true, TipoUnidade.SOLDADO, 2.5f * mapa.tamanhoCelula, 4.5f * mapa.tamanhoCelula))
+        unidades.clear(); projeteis.clear(); fazendasCriadas = 0
+        unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f, 2.5f))
+        unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f, 3.5f))
+        unidades.add(Unidade(true, TipoUnidade.SOLDADO, 2.5f, 4.5f))
 
-        val fimX = (mapa.largura - 5) * mapa.tamanhoCelula
-        val fimY = (mapa.altura - 5) * mapa.tamanhoCelula
-        unidades.add(Unidade(false, TipoUnidade.ALDEAO, fimX, fimY))
-        unidades.add(Unidade(false, TipoUnidade.ALDEAO, fimX + 96f, fimY))
-        unidades.add(Unidade(false, TipoUnidade.SOLDADO, fimX, fimY + 96f))
+        val f = (mapa.largura - 5).toFloat()
+        unidades.add(Unidade(false, TipoUnidade.ALDEAO, f, f))
+        unidades.add(Unidade(false, TipoUnidade.ALDEAO, f + 1f, f))
+        unidades.add(Unidade(false, TipoUnidade.SOLDADO, f, f + 1f))
     }
 
     fun retomar() { rodando = true; thread = Thread(this); thread?.start() }
     fun pausar() { rodando = false; thread?.join() }
     override fun surfaceCreated(holder: SurfaceHolder) {}
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        if (camX == -450f) camX = -width / 2f + 120f
+    }
     override fun surfaceDestroyed(holder: SurfaceHolder) { pausar() }
 
     override fun run() {
@@ -189,16 +209,16 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             desenhar()
         }
     }
-    private fun atualizar(dt: Float) {
+        private fun atualizar(dt: Float) {
         if (timerMensagem > 0f) timerMensagem -= dt
         timerIA += dt
         if (timerIA >= 3.5f) { timerIA = 0f; executarTurnoIA() }
 
         for (p in projeteis) {
-            val dx = p.destinoX - p.x; val dy = p.destinoY - p.y
+            val dx = p.destGx - p.gx; val dy = p.destGy - p.gy
             val dist = hypot(dx, dy)
-            if (dist < 25f) p.ativo = false
-            else { p.x += (dx / dist) * 650f * dt; p.y += (dy / dist) * 650f * dt }
+            if (dist < 0.3f) p.ativo = false
+            else { p.gx += (dx / dist) * 7.5f * dt; p.gy += (dy / dist) * 7.5f * dt }
         }
         projeteis.removeAll { !it.ativo }
 
@@ -208,16 +228,15 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             u.animacao += dt * 8f
 
             if (u.caminho.isNotEmpty()) {
-                val alvoPonto = u.caminho.first()
-                val alvoPx = (alvoPonto.x + 0.5f) * mapa.tamanhoCelula
-                val alvoPy = (alvoPonto.y + 0.5f) * mapa.tamanhoCelula
-                val dx = alvoPx - u.posX; val dy = alvoPy - u.posY
+                val alvo = u.caminho.first()
+                val ax = alvo.x + 0.5f; val ay = alvo.y + 0.5f
+                val dx = ax - u.gx; val dy = ay - u.gy
                 val dist = hypot(dx, dy)
-                if (dist < 10f) {
-                    u.posX = alvoPx; u.posY = alvoPy; u.caminho.removeAt(0)
+                if (dist < 0.12f) {
+                    u.gx = ax; u.gy = ay; u.caminho.removeAt(0)
                 } else {
-                    u.posX += (dx / dist) * u.velocidade * dt
-                    u.posY += (dy / dist) * u.velocidade * dt
+                    u.gx += (dx / dist) * u.velocidadeGrid * dt
+                    u.gy += (dy / dist) * u.velocidadeGrid * dt
                 }
                 continue
             }
@@ -229,15 +248,15 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     if (recPos != null && mapa.grade[recPos.x][recPos.y].recurso > 0) {
                         val cel = mapa.grade[recPos.x][recPos.y]
                         u.timerAcao += dt
-                        if (u.timerAcao >= 1.8f) {
+                        if (u.timerAcao >= 1.7f) {
                             u.timerAcao = 0f
                             val extraido = min(15, cel.recurso)
-                            cel.recurso -= extraido; u.cargaAtual += extraido; u.tipoCarregado = cel.terreno
-                            if (cel.recurso <= 0) cel.terreno = TipoTerreno.GRAMA
+                            if (cel.terreno != TipoTerreno.FAZENDA) cel.recurso -= extraido
+                            u.cargaAtual += extraido; u.tipoCarregado = cel.terreno
+                            if (cel.recurso <= 0 && cel.terreno != TipoTerreno.FAZENDA) cel.terreno = TipoTerreno.GRAMA
                             u.estado = EstadoUnidade.ENTREGANDO
                             val baseDestino = if (u.ehJogador) Ponto(2, 2) else Ponto(mapa.largura - 4, mapa.altura - 4)
-                            val atualGrid = Ponto((u.posX / mapa.tamanhoCelula).toInt(), (u.posY / mapa.tamanhoCelula).toInt())
-                            u.caminho = Pathfinder.encontrarCaminho(mapa, atualGrid, baseDestino).toMutableList()
+                            u.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(u.gx.toInt(), u.gy.toInt()), baseDestino).toMutableList()
                         }
                     } else u.estado = EstadoUnidade.PARADO
                 }
@@ -246,46 +265,43 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         when (u.tipoCarregado) {
                             TipoTerreno.FLORESTA -> madeira += u.cargaAtual
                             TipoTerreno.MINA_OURO -> ouro += u.cargaAtual
-                            TipoTerreno.ARBUSTO -> comida += u.cargaAtual
+                            TipoTerreno.ARBUSTO, TipoTerreno.FAZENDA -> comida += u.cargaAtual
                             else -> {}
                         }
                     } else {
                         when (u.tipoCarregado) {
                             TipoTerreno.FLORESTA -> madeiraIA += u.cargaAtual
                             TipoTerreno.MINA_OURO -> ouroIA += u.cargaAtual
-                            TipoTerreno.ARBUSTO -> comidaIA += u.cargaAtual
+                            TipoTerreno.ARBUSTO, TipoTerreno.FAZENDA -> comidaIA += u.cargaAtual
                             else -> {}
                         }
                     }
                     u.cargaAtual = 0
                     val recPos = u.alvoRecurso
-                    if (recPos != null && mapa.grade[recPos.x][recPos.y].recurso > 0) {
+                    if (recPos != null && (mapa.grade[recPos.x][recPos.y].recurso > 0 || mapa.grade[recPos.x][recPos.y].terreno == TipoTerreno.FAZENDA)) {
                         u.estado = EstadoUnidade.COLETANDO
-                        val atualGrid = Ponto((u.posX / mapa.tamanhoCelula).toInt(), (u.posY / mapa.tamanhoCelula).toInt())
-                        u.caminho = Pathfinder.encontrarCaminho(mapa, atualGrid, recPos).toMutableList()
+                        u.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(u.gx.toInt(), u.gy.toInt()), recPos).toMutableList()
                     } else u.estado = EstadoUnidade.PARADO
                 }
                 EstadoUnidade.ATACANDO -> {
                     u.timerAcao += dt
                     val inimigo = u.alvoInimigo
                     if (inimigo != null && inimigo.vida > 0) {
-                        val d = hypot(inimigo.posX - u.posX, inimigo.posY - u.posY)
-                        if (d <= u.alcance) {
+                        val d = hypot(inimigo.gx - u.gx, inimigo.gy - u.gy)
+                        if (d <= u.alcanceGrid) {
                             if (u.timerAcao >= 1.1f) {
                                 u.timerAcao = 0f; inimigo.vida -= u.dano
-                                if (u.tipo == TipoUnidade.ARQUEIRO) projeteis.add(Projetil(u.posX, u.posY, inimigo.posX, inimigo.posY))
+                                if (u.tipo == TipoUnidade.ARQUEIRO) projeteis.add(Projetil(u.gx, u.gy, inimigo.gx, inimigo.gy))
                             }
                         } else {
-                            val atualGrid = Ponto((u.posX / mapa.tamanhoCelula).toInt(), (u.posY / mapa.tamanhoCelula).toInt())
-                            val alvoGrid = Ponto((inimigo.posX / mapa.tamanhoCelula).toInt(), (inimigo.posY / mapa.tamanhoCelula).toInt())
-                            u.caminho = Pathfinder.encontrarCaminho(mapa, atualGrid, alvoGrid).toMutableList()
+                            u.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(u.gx.toInt(), u.gy.toInt()), Ponto(inimigo.gx.toInt(), inimigo.gy.toInt())).toMutableList()
                         }
                     } else if (u.atacandoBaseInimiga) {
                         if (u.timerAcao >= 1.1f) {
                             u.timerAcao = 0f
-                            val alvoX = if (u.ehJogador) (mapa.largura - 3) * mapa.tamanhoCelula else 3 * mapa.tamanhoCelula
-                            val alvoY = if (u.ehJogador) (mapa.altura - 3) * mapa.tamanhoCelula else 3 * mapa.tamanhoCelula
-                            if (u.tipo == TipoUnidade.ARQUEIRO) projeteis.add(Projetil(u.posX, u.posY, alvoX, alvoY))
+                            val ax = if (u.ehJogador) (mapa.largura - 3f) else 3f
+                            val ay = if (u.ehJogador) (mapa.altura - 3f) else 3f
+                            if (u.tipo == TipoUnidade.ARQUEIRO) projeteis.add(Projetil(u.gx, u.gy, ax, ay))
                             if (u.ehJogador) {
                                 vidaBaseInimiga -= u.dano
                                 if (vidaBaseInimiga <= 0) fimDeJogo = "VITÓRIA! Império Inimigo destruído!"
@@ -299,7 +315,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                 EstadoUnidade.PARADO -> {
                     if (u.tipo != TipoUnidade.ALDEAO) {
                         val alvoProximo = unidades.firstOrNull {
-                            it.ehJogador != u.ehJogador && it.vida > 0 && hypot(it.posX - u.posX, it.posY - u.posY) <= u.alcance + 130f
+                            it.ehJogador != u.ehJogador && it.vida > 0 && hypot(it.gx - u.gx, it.gy - u.gy) <= u.alcanceGrid + 1.5f
                         }
                         if (alvoProximo != null) { u.alvoInimigo = alvoProximo; u.estado = EstadoUnidade.ATACANDO }
                     }
@@ -314,7 +330,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         val soldadosIA = unidades.filter { !it.ehJogador && it.tipo != TipoUnidade.ALDEAO }
 
         for (a in aldeoesIA.filter { it.estado == EstadoUnidade.PARADO }) {
-            val inicio = Ponto((a.posX / mapa.tamanhoCelula).toInt(), (a.posY / mapa.tamanhoCelula).toInt())
+            val inicio = Ponto(a.gx.toInt(), a.gy.toInt())
             val rec = encontrarRecursoMaisProximo(inicio)
             if (rec != null) {
                 a.alvoRecurso = rec; a.estado = EstadoUnidade.COLETANDO
@@ -323,7 +339,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         }
         if (aldeoesIA.size < 5 && comidaIA >= 50) {
             comidaIA -= 50
-            unidades.add(Unidade(false, TipoUnidade.ALDEAO, (mapa.largura - 5) * mapa.tamanhoCelula, (mapa.altura - 5) * mapa.tamanhoCelula))
+            unidades.add(Unidade(false, TipoUnidade.ALDEAO, (mapa.largura - 5).toFloat(), (mapa.altura - 5).toFloat()))
         }
         if (!temQuartelInimigo && madeiraIA >= 100) {
             madeiraIA -= 100; temQuartelInimigo = true
@@ -332,13 +348,12 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         if (temQuartelInimigo && comidaIA >= 60 && ouroIA >= 20) {
             comidaIA -= 60; ouroIA -= 20
             val tipo = if ((0..1).random() == 0) TipoUnidade.SOLDADO else TipoUnidade.ARQUEIRO
-            unidades.add(Unidade(false, tipo, (mapa.largura - 6) * mapa.tamanhoCelula, (mapa.altura - 5) * mapa.tamanhoCelula))
+            unidades.add(Unidade(false, tipo, (mapa.largura - 6).toFloat(), (mapa.altura - 5).toFloat()))
         }
         if (soldadosIA.size >= 4) {
-            for (s in soldadosIA.filter { it.estado == EstadoUnidade.PARADO }) {
+            for (s in soldadosIA.filter { s.estado == EstadoUnidade.PARADO }) {
                 s.atacandoBaseInimiga = true; s.estado = EstadoUnidade.ATACANDO
-                val inicio = Ponto((s.posX / mapa.tamanhoCelula).toInt(), (s.posY / mapa.tamanhoCelula).toInt())
-                s.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(2, 2)).toMutableList()
+                s.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(s.gx.toInt(), s.gy.toInt()), Ponto(2, 2)).toMutableList()
             }
         }
     }
@@ -361,27 +376,31 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             MotionEvent.ACTION_DOWN -> { toqueInicialX = tx; toqueInicialY = ty; arrastandoCamera = false }
             MotionEvent.ACTION_MOVE -> {
                 val dx = tx - toqueInicialX; val dy = ty - toqueInicialY
-                if (hypot(dx, dy) > 20f) {
+                if (hypot(dx, dy) > 18f) {
                     arrastandoCamera = true
-                    camX = (camX - dx).coerceIn(0f, (mapa.largura * mapa.tamanhoCelula - width).coerceAtLeast(0f))
-                    camY = (camY - dy).coerceIn(0f, (mapa.altura * mapa.tamanhoCelula - height).coerceAtLeast(0f))
+                    camX -= dx; camY -= dy
                     toqueInicialX = tx; toqueInicialY = ty
                 }
             }
             MotionEvent.ACTION_UP -> {
                 if (fimDeJogo != null) {
-                                        fimDeJogo = null; comida = 150; madeira = 150; ouro = 100
+                    fimDeJogo = null; comida = 150; madeira = 180; ouro = 100
                     vidaBaseJogador = 1000; vidaBaseInimiga = 1000
                     temQuartelJogador = false; temQuartelInimigo = false
                     iniciarPartida(); return true
                 }
                 if (!arrastandoCamera) {
-                    if (ty > height - 130f) { tratarCliqueBotaoHUD(tx); return true }
-                    val mundoX = tx + camX; val mundoY = ty + camY
-                    val gridX = (mundoX / mapa.tamanhoCelula).toInt()
-                    val gridY = (mundoY / mapa.tamanhoCelula).toInt()
+                    if (ty > height - 125f) { tratarCliqueBotaoHUD(tx); return true }
+                    val mundoIsoX = tx + camX; val mundoIsoY = ty + camY
+                    val gridPt = mapa.isoParaGrid(mundoIsoX, mundoIsoY)
+                    val gridX = gridPt.x.toInt(); val gridY = gridPt.y.toInt()
 
-                    val tocada = unidades.firstOrNull { it.ehJogador && hypot(it.posX - mundoX, it.posY - mundoY) < 60f }
+                    val tocada = unidades.firstOrNull {
+                        if (!it.ehJogador) false else {
+                                                    val pIso = mapa.gridParaIso(it.gx, it.gy)
+                        hypot(pIso.x - mundoIsoX, (pIso.y - 18f) - mundoIsoY) < 55f
+                    }
+                    }
                     if (tocada != null) {
                         unidades.forEach { it.selecionada = false }
                         tocada.selecionada = true
@@ -392,9 +411,14 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     val selecionadas = unidades.filter { it.ehJogador && it.selecionada }
                     if (selecionadas.isNotEmpty() && gridX in 0 until mapa.largura && gridY in 0 until mapa.altura) {
                         val cel = mapa.grade[gridX][gridY]
-                        val inimigoAlvo = unidades.firstOrNull { !it.ehJogador && hypot(it.posX - mundoX, it.posY - mundoY) < 65f }
+                        val inimigoAlvo = unidades.firstOrNull {
+                            if (it.ehJogador) false else {
+                                val pIso = mapa.gridParaIso(it.gx, it.gy)
+                                hypot(pIso.x - mundoIsoX, (pIso.y - 18f) - mundoIsoY) < 60f
+                            }
+                        }
                         for (u in selecionadas) {
-                            val inicio = Ponto((u.posX / mapa.tamanhoCelula).toInt(), (u.posY / mapa.tamanhoCelula).toInt())
+                            val inicio = Ponto(u.gx.toInt(), u.gy.toInt())
                             u.atacandoBaseInimiga = false; u.alvoInimigo = null
                             if (inimigoAlvo != null) {
                                 u.alvoInimigo = inimigoAlvo; u.estado = EstadoUnidade.ATACANDO
@@ -402,7 +426,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                             } else if (cel.terreno == TipoTerreno.BASE_INIMIGO || cel.terreno == TipoTerreno.QUARTEL_INIMIGO) {
                                 u.atacandoBaseInimiga = true; u.estado = EstadoUnidade.ATACANDO
                                 u.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(gridX, gridY)).toMutableList()
-                            } else if (u.tipo == TipoUnidade.ALDEAO && (cel.terreno == TipoTerreno.FLORESTA || cel.terreno == TipoTerreno.MINA_OURO || cel.terreno == TipoTerreno.ARBUSTO)) {
+                            } else if (u.tipo == TipoUnidade.ALDEAO && (cel.terreno == TipoTerreno.FLORESTA || cel.terreno == TipoTerreno.MINA_OURO || cel.terreno == TipoTerreno.ARBUSTO || cel.terreno == TipoTerreno.FAZENDA)) {
                                 u.alvoRecurso = Ponto(gridX, gridY); u.estado = EstadoUnidade.COLETANDO
                                 u.caminho = Pathfinder.encontrarCaminho(mapa, inicio, Ponto(gridX, gridY)).toMutableList()
                             } else {
@@ -418,190 +442,247 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
     }
 
     private fun tratarCliqueBotaoHUD(tx: Float) {
-        when ((tx / (width / 5f)).toInt()) {
+        when ((tx / (width / 6f)).toInt()) {
             0 -> { unidades.forEach { it.selecionada = (it.ehJogador && it.tipo != TipoUnidade.ALDEAO) }; mostrarAviso("Exército selecionado!") }
-            1 -> if (comida >= 50) { comida -= 50; unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f * mapa.tamanhoCelula, 3.5f * mapa.tamanhoCelula)); mostrarAviso("Novo Aldeão!") } else mostrarAviso("Precisa 50 Comida")
-            2 -> if (!temQuartelJogador && madeira >= 100) { madeira -= 100; temQuartelJogador = true; mapa.ocuparArea(4, 1, 2, 2, TipoTerreno.QUARTEL_JOGADOR); mostrarAviso("Quartel construído!") } else mostrarAviso("Precisa 100 Madeira")
-            3 -> if (temQuartelJogador && comida >= 60 && ouro >= 20) { comida -= 60; ouro -= 20; unidades.add(Unidade(true, TipoUnidade.SOLDADO, 4.5f * mapa.tamanhoCelula, 4.5f * mapa.tamanhoCelula)); mostrarAviso("Espadachim pronto!") } else mostrarAviso("Requer Quartel, 60C e 20O")
-            4 -> if (temQuartelJogador && madeira >= 50 && ouro >= 30) { madeira -= 50; ouro -= 30; unidades.add(Unidade(true, TipoUnidade.ARQUEIRO, 4.5f * mapa.tamanhoCelula, 4.5f * mapa.tamanhoCelula)); mostrarAviso("Arqueiro pronto!") } else mostrarAviso("Requer Quartel, 50M e 30O")
+            1 -> if (comida >= 50) { comida -= 50; unidades.add(Unidade(true, TipoUnidade.ALDEAO, 4.5f, 3.5f)); mostrarAviso("Novo Aldeão!") } else mostrarAviso("Precisa 50 Comida")
+            2 -> if (madeira >= 60 && fazendasCriadas < 6) {
+                madeira -= 60
+                val fx = 1 + (fazendasCriadas % 3)
+                val fy = 4 + (fazendasCriadas / 3)
+                fazendasCriadas++
+                mapa.grade[fx][fy].terreno = TipoTerreno.FAZENDA
+                mapa.grade[fx][fy].recurso = 9999
+                mostrarAviso("Fazenda construída!")
+            } else mostrarAviso("Precisa 60 Madeira (máx 6)")
+            3 -> if (!temQuartelJogador && madeira >= 100) { madeira -= 100; temQuartelJogador = true; mapa.ocuparArea(4, 1, 2, 2, TipoTerreno.QUARTEL_JOGADOR); mostrarAviso("Quartel construído!") } else mostrarAviso("Precisa 100 Madeira")
+            4 -> if (temQuartelJogador && comida >= 60 && ouro >= 20) { comida -= 60; ouro -= 20; unidades.add(Unidade(true, TipoUnidade.SOLDADO, 4.5f, 4.5f)); mostrarAviso("Espadachim pronto!") } else mostrarAviso("Requer Quartel, 60C e 20O")
+            5 -> if (temQuartelJogador && madeira >= 50 && ouro >= 30) { madeira -= 50; ouro -= 30; unidades.add(Unidade(true, TipoUnidade.ARQUEIRO, 4.5f, 4.5f)); mostrarAviso("Arqueiro pronto!") } else mostrarAviso("Requer Quartel, 50M e 30O")
         }
     }
 
     private fun mostrarAviso(texto: String) { mensagemTela = texto; timerMensagem = 2.5f }
 
+    private fun desenharLosango(canvas: Canvas, cx: Float, cy: Float, w: Float, h: Float, cor: Int, borda: Boolean = false) {
+        path.reset()
+        path.moveTo(cx, cy)
+        path.lineTo(cx + w / 2f, cy + h / 2f)
+        path.lineTo(cx, cy + h)
+        path.lineTo(cx - w / 2f, cy + h / 2f)
+        path.close()
+        paint.color = cor
+        paint.style = if (borda) Paint.Style.STROKE else Paint.Style.FILL
+        canvas.drawPath(path, paint)
+    }
+
     private fun desenhar() {
         val canvas = holder.lockCanvas() ?: return
         try {
-            canvas.drawColor(Color.rgb(45, 95, 40))
+            canvas.drawColor(Color.rgb(28, 52, 26))
             canvas.save()
             canvas.translate(-camX, -camY)
-            val tam = mapa.tamanhoCelula
+            val w = mapa.tileW; val h = mapa.tileH
 
             for (x in 0 until mapa.largura) for (y in 0 until mapa.altura) {
+                val p = mapa.gridParaIso(x.toFloat(), y.toFloat())
                 val cel = mapa.grade[x][y]
-                val l = x * tam; val t = y * tam
-                val cx = l + tam / 2f; val cy = t + tam / 2f
+                val corChao = when (cel.terreno) {
+                    TipoTerreno.ESTRADA -> Color.rgb(165, 138, 95)
+                    TipoTerreno.FAZENDA -> Color.rgb(135, 110, 50)
+                    else -> if ((x + y) % 2 == 0) Color.rgb(86, 148, 66) else Color.rgb(79, 140, 60)
+                }
+                desenharLosango(canvas, p.x, p.y, w, h, corChao)
 
-                paint.style = Paint.Style.FILL
-                paint.color = if ((x + y) % 2 == 0) Color.rgb(76, 145, 62) else Color.rgb(70, 138, 57)
-                canvas.drawRect(l, t, l + tam, t + tam, paint)
-
-                when (cel.terreno) {
-                    TipoTerreno.FLORESTA -> {
-                        paint.color = Color.argb(60, 0, 0, 0)
-                        canvas.drawCircle(cx + 6f, cy + 16f, 30f, paint)
-                        paint.color = Color.rgb(105, 65, 30)
-                        canvas.drawRect(cx - 8f, cy, cx + 8f, cy + 32f, paint)
-                        paint.color = Color.rgb(22, 95, 28)
-                        canvas.drawCircle(cx, cy - 8f, 32f, paint)
-                        paint.color = Color.rgb(38, 125, 42)
-                        canvas.drawCircle(cx - 8f, cy - 14f, 20f, paint)
+                if (cel.terreno == TipoTerreno.FAZENDA) {
+                    paint.color = Color.rgb(105, 155, 55); paint.strokeWidth = 4f
+                    for (k in -2..2) {
+                        val ox = k * 11f; val oy = abs(k) * 5.5f
+                        canvas.drawLine(p.x - w / 4f + ox, p.y + h / 4f + oy, p.x + ox, p.y + h / 2f + oy, paint)
                     }
-                    TipoTerreno.MINA_OURO -> {
-                        paint.color = Color.rgb(95, 95, 105)
-                        canvas.drawCircle(cx, cy + 5f, 34f, paint)
-                        paint.color = Color.rgb(255, 205, 25)
-                        canvas.drawCircle(cx - 12f, cy - 4f, 11f, paint)
-                        canvas.drawCircle(cx + 12f, cy + 4f, 13f, paint)
-                        canvas.drawCircle(cx, cy - 14f, 9f, paint)
-                    }
-                    TipoTerreno.ARBUSTO -> {
-                        paint.color = Color.rgb(35, 110, 35)
-                        canvas.drawCircle(cx, cy + 4f, 28f, paint)
-                        paint.color = Color.rgb(230, 35, 45)
-                        canvas.drawCircle(cx - 10f, cy - 4f, 6f, paint)
-                        canvas.drawCircle(cx + 10f, cy, 6f, paint)
-                        canvas.drawCircle(cx, cy + 10f, 6f, paint)
-                        canvas.drawCircle(cx + 4f, cy - 12f, 5f, paint)
-                    }
-                    else -> {}
                 }
             }
 
-            desenharCastelo(canvas, 2 * tam, 2 * tam, tam * 2, Color.rgb(30, 110, 230), "VILA")
-            desenharCastelo(canvas, (mapa.largura - 4) * tam, (mapa.altura - 4) * tam, tam * 2, Color.rgb(210, 45, 45), "INIMIGO")
-            if (temQuartelJogador) desenharCastelo(canvas, 4 * tam, 1 * tam, tam * 2, Color.rgb(20, 80, 180), "QUARTEL")
-            if (temQuartelInimigo) desenharCastelo(canvas, (mapa.largura - 6) * tam, (mapa.altura - 4) * tam, tam * 2, Color.rgb(170, 30, 30), "QUARTEL")
+            for (soma in 0 until (mapa.largura + mapa.altura)) {
+                for (x in 0 until mapa.largura) {
+                    val y = soma - x
+                    if (y !in 0 until mapa.altura) continue
+                    val p = mapa.gridParaIso(x.toFloat(), y.toFloat())
+                    val cx = p.x; val cy = p.y + h / 2f
 
-            for (u in unidades) {
+                    when (mapa.grade[x][y].terreno) {
+                        TipoTerreno.FLORESTA -> {
+                            paint.style = Paint.Style.FILL
+                            paint.color = Color.argb(65, 0, 0, 0)
+                            canvas.drawOval(cx - 10f, cy + 4f, cx + 38f, cy + 22f, paint)
+                            paint.color = Color.rgb(95, 58, 28)
+                            canvas.drawRect(cx - 6f, cy - 18f, cx + 6f, cy + 12f, paint)
+                            paint.color = Color.rgb(25, 92, 30)
+                            canvas.drawCircle(cx, cy - 30f, 28f, paint)
+                            paint.color = Color.rgb(42, 128, 45)
+                            canvas.drawCircle(cx - 7f, cy - 36f, 18f, paint)
+                        }
+                        TipoTerreno.MINA_OURO -> {
+                            paint.style = Paint.Style.FILL
+                            paint.color = Color.rgb(90, 92, 100)
+                            canvas.drawOval(cx - 32f, cy - 16f, cx + 32f, cy + 18f, paint)
+                            paint.color = Color.rgb(255, 205, 30)
+                            canvas.drawCircle(cx - 10f, cy - 4f, 10f, paint)
+                            canvas.drawCircle(cx + 10f, cy + 2f, 11f, paint)
+                            canvas.drawCircle(cx, cy - 12f, 8f, paint)
+                        }
+                        TipoTerreno.ARBUSTO -> {
+                            paint.style = Paint.Style.FILL
+                            paint.color = Color.rgb(34, 112, 34)
+                            canvas.drawOval(cx - 26f, cy - 12f, cx + 26f, cy + 14f, paint)
+                            paint.color = Color.rgb(235, 38, 48)
+                            canvas.drawCircle(cx - 8f, cy - 2f, 5f, paint)
+                            canvas.drawCircle(cx + 8f, cy + 2f, 5f, paint)
+                            canvas.drawCircle(cx, cy - 8f, 5f, paint)
+                        }
+                        else -> {}
+                    }
+                }
+            }
+
+            desenharPredioIso(canvas, 3f, 3f, Color.rgb(35, 110, 225), "CENTRO DA VILA", true)
+            desenharPredioIso(canvas, (mapa.largura - 3).toFloat(), (mapa.altura - 3).toFloat(), Color.rgb(210, 45, 45), "VILA INIMIGA", true)
+            if (temQuartelJogador) desenharPredioIso(canvas, 5f, 2f, Color.rgb(25, 85, 185), "QUARTEL", false)
+            if (temQuartelInimigo) desenharPredioIso(canvas, (mapa.largura - 5).toFloat(), (mapa.altura - 3).toFloat(), Color.rgb(175, 30, 30), "QUARTEL", false)
+
+            for (u in unidades.sortedBy { it.gx + it.gy }) {
+                val p = mapa.gridParaIso(u.gx, u.gy)
+                val ux = p.x; val uy = p.y
                 val balanco = if (u.caminho.isNotEmpty() || u.estado == EstadoUnidade.COLETANDO || u.estado == EstadoUnidade.ATACANDO) sin(u.animacao) * 4f else 0f
 
                 if (u.selecionada) {
-                    paint.color = Color.YELLOW; paint.style = Paint.Style.STROKE; paint.strokeWidth = 4f
-                    canvas.drawCircle(u.posX, u.posY + 12f, 28f, paint)
+                    paint.color = Color.YELLOW; paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f
+                    canvas.drawOval(ux - 26f, uy - 10f, ux + 26f, uy + 14f, paint)
                 }
 
-                paint.style = Paint.Style.FILL; paint.color = Color.argb(70, 0, 0, 0)
-                canvas.drawOval(u.posX - 18f, u.posY + 14f, u.posX + 18f, u.posY + 26f, paint)
+                paint.style = Paint.Style.FILL; paint.color = Color.argb(75, 0, 0, 0)
+                canvas.drawOval(ux - 14f, uy - 4f, ux + 14f, uy + 8f, paint)
 
                 paint.color = if (u.ehJogador) Color.rgb(35, 130, 245) else Color.rgb(225, 50, 50)
-                canvas.drawRoundRect(u.posX - 14f, u.posY - 8f + balanco, u.posX + 14f, u.posY + 18f + balanco, 8f, 8f, paint)
+                                canvas.drawRoundRect(ux - 11f, uy - 28f + balanco, ux + 11f, uy - 2f + balanco, 6f, 6f, paint)
 
                 paint.color = Color.rgb(245, 200, 160)
-                canvas.drawCircle(u.posX, u.posY - 18f + balanco, 11f, paint)
+                canvas.drawCircle(ux, uy - 36f + balanco, 9f, paint)
 
                 when (u.tipo) {
                     TipoUnidade.ALDEAO -> {
                         paint.color = Color.rgb(215, 175, 70)
-                        canvas.drawOval(u.posX - 15f, u.posY - 28f + balanco, u.posX + 15f, u.posY - 20f + balanco, paint)
-                        paint.color = Color.rgb(130, 80, 35); paint.strokeWidth = 4f
-                        canvas.drawLine(u.posX + 14f, u.posY + 8f, u.posX + 24f, u.posY - 12f + balanco, paint)
+                        canvas.drawOval(ux - 13f, uy - 45f + balanco, ux + 13f, uy - 38f + balanco, paint)
                     }
                     TipoUnidade.SOLDADO -> {
                         paint.color = Color.LTGRAY
-                        canvas.drawArc(u.posX - 11f, u.posY - 30f + balanco, u.posX + 11f, u.posY - 14f + balanco, 180f, 180f, true, paint)
-                        paint.strokeWidth = 5f
-                        canvas.drawLine(u.posX + 15f, u.posY + 6f, u.posX + 26f, u.posY - 18f + balanco, paint)
-                        paint.color = Color.rgb(180, 140, 40)
-                        canvas.drawCircle(u.posX - 14f, u.posY + 4f + balanco, 9f, paint)
+                        canvas.drawArc(ux - 9f, uy - 46f + balanco, ux + 9f, uy - 32f + balanco, 180f, 180f, true, paint)
+                        paint.strokeWidth = 4f
+                        canvas.drawLine(ux + 12f, uy - 12f, ux + 22f, uy - 34f + balanco, paint)
                     }
                     TipoUnidade.ARQUEIRO -> {
                         paint.color = Color.rgb(30, 110, 40)
-                        canvas.drawArc(u.posX - 11f, u.posY - 30f + balanco, u.posX + 11f, u.posY - 14f + balanco, 180f, 180f, true, paint)
-                        paint.style = Paint.Style.STROKE; paint.strokeWidth = 4f; paint.color = Color.rgb(160, 100, 40)
-                        canvas.drawArc(u.posX + 8f, u.posY - 16f, u.posX + 26f, u.posY + 16f, -90f, 180f, false, paint)
-                                            }
+                        canvas.drawArc(ux - 9f, uy - 46f + balanco, ux + 9f, uy - 32f + balanco, 180f, 180f, true, paint)
+                    }
                 }
 
-                paint.style = Paint.Style.FILL
                 val pct = u.vida.toFloat() / u.vidaMax
-                paint.color = Color.RED; canvas.drawRect(u.posX - 20f, u.posY - 40f, u.posX + 20f, u.posY - 34f, paint)
-                paint.color = Color.GREEN; canvas.drawRect(u.posX - 20f, u.posY - 40f, u.posX - 20f + (40f * pct), u.posY - 34f, paint)
+                paint.color = Color.RED; canvas.drawRect(ux - 18f, uy - 56f, ux + 18f, uy - 51f, paint)
+                paint.color = Color.GREEN; canvas.drawRect(ux - 18f, uy - 56f, ux - 18f + (36f * pct), uy - 51f, paint)
             }
 
-            paint.color = Color.WHITE; paint.strokeWidth = 4f
-            for (p in projeteis) {
-                canvas.drawCircle(p.x, p.y, 5f, paint)
+            paint.color = Color.WHITE
+            for (pr in projeteis) {
+                val p = mapa.gridParaIso(pr.gx, pr.gy)
+                canvas.drawCircle(p.x, p.y - 22f, 4f, paint)
             }
 
             canvas.restore()
 
-            paint.color = Color.argb(210, 15, 20, 30); paint.style = Paint.Style.FILL
-            canvas.drawRect(0f, 0f, width.toFloat(), 85f, paint)
-            paint.color = Color.WHITE; paint.textSize = 32f; paint.textAlign = Paint.Align.LEFT
-            canvas.drawText("Comida: $comida   Madeira: $madeira   Ouro: $ouro", 30f, 54f, paint)
+            paint.color = Color.argb(215, 18, 22, 28); paint.style = Paint.Style.FILL
+            canvas.drawRect(0f, 0f, width.toFloat(), 82f, paint)
+            paint.color = Color.WHITE; paint.textSize = 30f; paint.textAlign = Paint.Align.LEFT
+            canvas.drawText("Comida: $comida   Madeira: $madeira   Ouro: $ouro", 28f, 52f, paint)
             paint.textAlign = Paint.Align.RIGHT
-            canvas.drawText("Sua Base: $vidaBaseJogador  |  Inimigo: $vidaBaseInimiga", width - 220f, 54f, paint)
+            canvas.drawText("Vila: $vidaBaseJogador  |  Inimigo: $vidaBaseInimiga", width - 210f, 52f, paint)
 
-            val mmTam = 170f
-            val mmX = width - mmTam - 15f
-            val mmY = 95f
-            paint.color = Color.argb(200, 30, 60, 25)
-            canvas.drawRect(mmX, mmY, mmX + mmTam, mmY + mmTam, paint)
-            paint.color = Color.WHITE; paint.style = Paint.Style.STROKE; paint.strokeWidth = 3f
+            val mmTam = 165f; val mmX = width - mmTam - 14f; val mmY = 92f
+            paint.color = Color.argb(210, 28, 55, 24); canvas.drawRect(mmX, mmY, mmX + mmTam, mmY + mmTam, paint)
+            paint.color = Color.WHITE; paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
             canvas.drawRect(mmX, mmY, mmX + mmTam, mmY + mmTam, paint)
             paint.style = Paint.Style.FILL
             for (u in unidades) {
                 paint.color = if (u.ehJogador) Color.CYAN else Color.RED
-                val ux = mmX + (u.posX / (mapa.largura * tam)) * mmTam
-                val uy = mmY + (u.posY / (mapa.altura * tam)) * mmTam
-                canvas.drawCircle(ux, uy, 4f, paint)
+                canvas.drawCircle(mmX + (u.gx / mapa.largura) * mmTam, mmY + (u.gy / mapa.altura) * mmTam, 4f, paint)
             }
 
             if (timerMensagem > 0f) {
-                paint.color = Color.YELLOW; paint.textSize = 34f; paint.textAlign = Paint.Align.CENTER
-                canvas.drawText(mensagemTela, width / 2f, 140f, paint)
+                paint.color = Color.YELLOW; paint.textSize = 32f; paint.textAlign = Paint.Align.CENTER
+                canvas.drawText(mensagemTela, width / 2f, 135f, paint)
             }
 
-            val botoes = listOf("Exército", "Aldeão (50C)", "Quartel (100M)", "Espada (60C 20O)", "Arco (50M 30O)")
-            val wBotao = width / 5f
+            val botoes = listOf("Exército", "Aldeão 50C", "Fazenda 60M", "Quartel 100M", "Espada 60C/20O", "Arco 50M/30O")
+            val wBotao = width / 6f
             for (i in botoes.indices) {
                 val bx = i * wBotao
-                paint.color = Color.rgb(35, 45, 65); paint.style = Paint.Style.FILL
-                canvas.drawRect(bx + 4f, height - 125f, bx + wBotao - 4f, height - 8f, paint)
-                paint.color = Color.WHITE; paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
-                canvas.drawRect(bx + 4f, height - 125f, bx + wBotao - 4f, height - 8f, paint)
-                paint.style = Paint.Style.FILL; paint.textSize = 26f; paint.textAlign = Paint.Align.CENTER
-                canvas.drawText(botoes[i], bx + wBotao / 2f, height - 58f, paint)
+                paint.color = Color.rgb(35, 42, 55); paint.style = Paint.Style.FILL
+                canvas.drawRect(bx + 3f, height - 120f, bx + wBotao - 3f, height - 8f, paint)
+                paint.color = Color.rgb(180, 155, 95); paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f
+                canvas.drawRect(bx + 3f, height - 120f, bx + wBotao - 3f, height - 8f, paint)
+                paint.color = Color.WHITE; paint.style = Paint.Style.FILL; paint.textSize = 23f; paint.textAlign = Paint.Align.CENTER
+                canvas.drawText(botoes[i], bx + wBotao / 2f, height - 56f, paint)
             }
 
             if (fimDeJogo != null) {
                 paint.color = Color.argb(210, 0, 0, 0); paint.style = Paint.Style.FILL
                 canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-                paint.color = Color.YELLOW; paint.textSize = 54f; paint.textAlign = Paint.Align.CENTER
+                paint.color = Color.YELLOW; paint.textSize = 52f; paint.textAlign = Paint.Align.CENTER
                 canvas.drawText(fimDeJogo!!, width / 2f, height / 2f - 20f, paint)
-                paint.color = Color.WHITE; paint.textSize = 34f
-                canvas.drawText("Toque na tela para jogar novamente", width / 2f, height / 2f + 50f, paint)
+                paint.color = Color.WHITE; paint.textSize = 32f
+                canvas.drawText("Toque na tela para jogar novamente", width / 2f, height / 2f + 48f, paint)
             }
         } finally {
             holder.unlockCanvasAndPost(canvas)
         }
     }
 
-    private fun desenharCastelo(canvas: Canvas, x: Float, y: Float, tamanho: Float, corTime: Int, nome: String) {
+    private fun desenharPredioIso(canvas: Canvas, gx: Float, gy: Float, corTime: Int, nome: String, casteloGrande: Boolean) {
+        val c = mapa.gridParaIso(gx, gy)
+        val alt = if (casteloGrande) 78f else 56f
+        val larg = if (casteloGrande) 115f else 90f
+
         paint.style = Paint.Style.FILL
-        paint.color = Color.rgb(120, 120, 130)
-        canvas.drawRect(x + 10f, y + 20f, x + tamanho - 10f, y + tamanho - 10f, paint)
-        paint.color = corTime
-        canvas.drawRect(x + 25f, y + 35f, x + tamanho - 25f, y + tamanho - 35f, paint)
-        paint.color = Color.rgb(90, 90, 100)
-        canvas.drawCircle(x + 18f, y + 25f, 18f, paint)
-        canvas.drawCircle(x + tamanho - 18f, y + 25f, 18f, paint)
-        canvas.drawCircle(x + 18f, y + tamanho - 18f, 18f, paint)
-        canvas.drawCircle(x + tamanho - 18f, y + tamanho - 18f, 18f, paint)
-        paint.color = Color.WHITE; paint.textSize = 24f; paint.textAlign = Paint.Align.CENTER
-        canvas.drawText(nome, x + tamanho / 2f, y + tamanho / 2f + 8f, paint)
+        paint.color = Color.argb(75, 0, 0, 0)
+        canvas.drawOval(c.x - larg, c.y - 25f, c.x + larg + 25f, c.y + 45f, paint)
+
+        path.reset()
+        path.moveTo(c.x - larg, c.y); path.lineTo(c.x, c.y + 45f)
+        path.lineTo(c.x, c.y + 45f - alt); path.lineTo(c.x - larg, c.y - alt); path.close()
+        paint.color = Color.rgb(155, 130, 95); canvas.drawPath(path, paint)
+
+        path.reset()
+        path.moveTo(c.x, c.y + 45f); path.lineTo(c.x + larg, c.y)
+        path.lineTo(c.x + larg, c.y - alt); path.lineTo(c.x, c.y + 45f - alt); path.close()
+        paint.color = Color.rgb(115, 92, 65); canvas.drawPath(path, paint)
+
+        path.reset()
+        path.moveTo(c.x, c.y - alt - 45f)
+        path.lineTo(c.x + larg + 12f, c.y - alt + 5f)
+        path.lineTo(c.x, c.y + 52f - alt)
+        path.lineTo(c.x - larg - 12f, c.y - alt + 5f); path.close()
+        paint.color = corTime; canvas.drawPath(path, paint)
+
+        if (casteloGrande) {
+            path.reset()
+            path.moveTo(c.x, c.y - alt - 82f)
+            path.lineTo(c.x + 65f, c.y - alt - 42f)
+            path.lineTo(c.x, c.y - alt - 15f)
+            path.lineTo(c.x - 65f, c.y - alt - 42f); path.close()
+            paint.color = Color.rgb(75, 55, 42); canvas.drawPath(path, paint)
+        }
+
+        paint.color = Color.WHITE; paint.textSize = 22f; paint.textAlign = Paint.Align.CENTER
+        canvas.drawText(nome, c.x, c.y - alt - 50f, paint)
     }
 }
+
 
 
