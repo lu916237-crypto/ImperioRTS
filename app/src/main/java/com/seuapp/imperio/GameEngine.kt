@@ -502,8 +502,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                     }
                 }
             }
-        }
-        return true
+                    return true
     }
 
     private fun tratarCliqueBotaoHUD(tx: Float) {
@@ -535,6 +534,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             7 -> if (temQuartelJogador && madeira >= 50 && ouro >= 30) { madeira -= 50; ouro -= 30; unidades.add(Unidade(true, TipoUnidade.ARQUEIRO, 4.5f, 4.5f)); mostrarAviso("Arqueiro pronto!") } else mostrarAviso("Requer Quartel, 50M e 30O")
         }
     }
+
 
     private fun mostrarAviso(texto: String) { mensagemTela = texto; timerMensagem = 2.5f }
     private fun desenharLosango(canvas: Canvas, cx: Float, cy: Float, w: Float, h: Float, cor: Int) {
