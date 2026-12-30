@@ -582,7 +582,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
                         }
                     }
                 }
-            }
+            
 
             for (soma in 0 until (mapa.largura + mapa.altura)) {
                 for (x in 0 until mapa.largura) {
