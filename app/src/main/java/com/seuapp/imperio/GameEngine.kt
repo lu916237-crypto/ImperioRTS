@@ -768,4 +768,5 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
         paint.color = Color.WHITE; paint.textSize = 22f; paint.textAlign = Paint.Align.CENTER
         canvas.drawText(nome, c.x, c.y - alt - 50f, paint)
     }
+        }
 }
