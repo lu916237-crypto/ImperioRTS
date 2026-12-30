@@ -351,7 +351,7 @@ class GameView(context: Context) : SurfaceView(context), SurfaceHolder.Callback,
             unidades.add(Unidade(false, tipo, (mapa.largura - 6).toFloat(), (mapa.altura - 5).toFloat()))
         }
         if (soldadosIA.size >= 4) {
-            for (s in soldadosIA.filter { s.estado == EstadoUnidade.PARADO }) {
+            for (s in soldadosIA.filter { it.estado == EstadoUnidade.PARADO }) {
                 s.atacandoBaseInimiga = true; s.estado = EstadoUnidade.ATACANDO
                 s.caminho = Pathfinder.encontrarCaminho(mapa, Ponto(s.gx.toInt(), s.gy.toInt()), Ponto(2, 2)).toMutableList()
             }
