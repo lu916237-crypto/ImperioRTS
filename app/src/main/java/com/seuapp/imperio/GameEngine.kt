@@ -1127,7 +1127,8 @@ class GameEngine(context: Context) : SurfaceView(context), Runnable {
         val gy: Int,
         val isJogador: Boolean,
         var hp: Int,
-        val hpMax: Int,
+        val hpMax: Int,val tamanho: Int = tipo.tamanho,
+
         var cooldownAtaque: Float = 0f
     )
 
