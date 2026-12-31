@@ -22,15 +22,32 @@ class MainActivity : Activity() {
     private lateinit var bgImageView: ImageView
     private lateinit var txtRecursos: TextView
     private lateinit var txtEraTitulo: TextView
-    private lateinit var txtEraDescricao: TextView
+    private lateinit var txtLogVivo: TextView
+    private lateinit var painelJanela: LinearLayout
     private lateinit var containerConteudo: LinearLayout
 
-    private var abaAtual = "VILA"
+    private var abaAberta: String? = null // null = Visão livre da cidade
+    private var contadorTick = 0
+
+    private val eventosVisuais = listOf(
+        "🌾 Aldeões colhendo trigo nos campos ao redor da muralha...",
+        "🪓 Lenhadores transportando toras de carvalho para a serraria...",
+        "🛡️ Sentinelas patrulhando os portões principais da cidadela...",
+        "⚒️ Ferreiros forjando pontas de lança e escudos na oficina...",
+        "🐎 Batedores observando vilas vizinhas no horizonte..."
+    )
 
     private val loopProducao = object : Runnable {
         override fun run() {
             engine.processarTick(1.0)
             atualizarBarraTopo()
+
+            contadorTick++
+            if (contadorTick % 5 == 0) {
+                val frase = eventosVisuais[(contadorTick / 5) % eventosVisuais.size]
+                txtLogVivo.text = frase
+            }
+
             handler.postDelayed(this, 1000L)
         }
     }
@@ -44,9 +61,9 @@ class MainActivity : Activity() {
         )
 
         engine = EmpireEngine()
-        construirInterfaceRealista()
+        construirInterfacePanoramica()
         atualizarFundoEra()
-        renderizarAba()
+        atualizarBarraTopo()
 
         handler.post(loopProducao)
     }
@@ -56,67 +73,96 @@ class MainActivity : Activity() {
         handler.removeCallbacks(loopProducao)
     }
 
-    private fun construirInterfaceRealista() {
+    private fun construirInterfacePanoramica() {
         rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0D0F12"))
         }
 
+        // 1. CENÁRIO REALISTA DA CIDADE EM 100% DA TELA E BRILHO TOTAL
         bgImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            alpha = 0.55f
+            alpha = 1.0f
         }
         rootLayout.addView(bgImageView, FrameLayout.LayoutParams(-1, -1))
 
-        val overlayEscuro = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(
-                    Color.parseColor("#D90A0C10"),
-                    Color.parseColor("#660A0C10"),
-                    Color.parseColor("#E60A0C10")
-                )
-            )
-        }
-        rootLayout.addView(overlayEscuro, FrameLayout.LayoutParams(-1, -1))
-
+        // 2. INTERFACE FLUTUANTE MINIMALISTA
         val mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 24)
+            setPadding(24, 18, 24, 18)
         }
 
-        val painelTopo = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(28, 20, 28, 20)
-            background = criarCardImperial("#CC14181F", "#C5A059")
+        // BARRA SUPERIOR FINA (Recursos + Era)
+        val barraTopo = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(24, 12, 24, 12)
+            background = criarCardImperial("#CC10141B", "#C5A059")
         }
 
         txtEraTitulo = TextView(this).apply {
-            textSize = 20f
+            textSize = 15f
             setTypeface(Typeface.SERIF, Typeface.BOLD)
             setTextColor(Color.parseColor("#E5C158"))
-        }
-
-        txtEraDescricao = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Color.parseColor("#B0B8C4"))
-            setPadding(0, 4, 0, 12)
+            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
         }
 
         txtRecursos = TextView(this).apply {
-            textSize = 14f
+            textSize = 13f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.WHITE)
+            gravity = Gravity.END
         }
 
-        painelTopo.addView(txtEraTitulo)
-        painelTopo.addView(txtEraDescricao)
-        painelTopo.addView(txtRecursos)
-        mainColumn.addView(painelTopo)
+        barraTopo.addView(txtEraTitulo)
+        barraTopo.addView(txtRecursos)
+        mainColumn.addView(barraTopo)
+
+        // ÁREA CENTRAL (Fica transparente para ver a cidade, ou abre o menu)
+        val areaCentral = FrameLayout(this).apply {
+            val params = LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                topMargin = 14
+                bottomMargin = 14
+            }
+            layoutParams = params
+        }
+
+        // Letreiro discreto no canto inferior esquerdo mostrando o que acontece na vila
+        txtLogVivo = TextView(this).apply {
+            text = eventosVisuais[0]
+            textSize = 12f
+            setTextColor(Color.parseColor("#F4E4BC"))
+            setPadding(20, 10, 20, 10)
+            background = criarCardImperial("#B30D1016", "#6E5630")
+            val lp = FrameLayout.LayoutParams(-2, -2).apply {
+                gravity = Gravity.BOTTOM or Gravity.START
+            }
+            layoutParams = lp
+        }
+        areaCentral.addView(txtLogVivo)
+
+        // JANELA MODAL TRANSLÚCIDA (Abre apenas quando o jogador clica em uma aba)
+        painelJanela = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 18, 24, 18)
+            background = criarCardImperial("#E612161E", "#C5A059")
+            visibility = View.GONE
+            val lp = FrameLayout.LayoutParams(-1, -1)
+            layoutParams = lp
+        }
+
+        val btnFechar = Button(this).apply {
+            text = "✖ FECHAR E VER CIDADE"
+            textSize = 12f
+            setTypeface(Typeface.DEFAULT_BOLD)
+            setTextColor(Color.parseColor("#E5C158"))
+            background = criarCardImperial("#CC1E2530", "#8C6D3F")
+            setOnClickListener { fecharJanela() }
+        }
+        painelJanela.addView(btnFechar)
 
         val scrollView = ScrollView(this).apply {
             val params = LinearLayout.LayoutParams(-1, 0, 1f).apply {
-                topMargin = 24
-                bottomMargin = 24
+                topMargin = 14
             }
             layoutParams = params
         }
@@ -125,16 +171,20 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
         scrollView.addView(containerConteudo)
-        mainColumn.addView(scrollView)
+        painelJanela.addView(scrollView)
 
+        areaCentral.addView(painelJanela)
+        mainColumn.addView(areaCentral)
+
+        // BARRA INFERIOR COMPACTA (3 Botões de Comando)
         val barraInferior = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
 
-        barraInferior.addView(criarBotaoAba("CIDADELA", "VILA"))
-        barraInferior.addView(criarBotaoAba("EXÉRCITO", "QUARTEL"))
-        barraInferior.addView(criarBotaoAba("SAQUEAR MAPA", "GUERRA"))
+        barraInferior.addView(criarBotaoAba("🏛️ CIDADELA", "VILA"))
+        barraInferior.addView(criarBotaoAba("⚔️ EXÉRCITO", "QUARTEL"))
+        barraInferior.addView(criarBotaoAba("🔥 SAQUEAR MAPA", "GUERRA"))
 
         mainColumn.addView(barraInferior)
         rootLayout.addView(mainColumn, FrameLayout.LayoutParams(-1, -1))
@@ -144,28 +194,39 @@ class MainActivity : Activity() {
     private fun criarBotaoAba(texto: String, abaDestino: String): Button {
         return Button(this).apply {
             text = texto
-            textSize = 13f
+            textSize = 12f
             setTypeface(Typeface.SERIF, Typeface.BOLD)
             setTextColor(Color.parseColor("#F4E4BC"))
-            background = criarCardImperial("#E61C222D", "#8C6D3F")
+            background = criarCardImperial("#E6161B24", "#A68246")
             val params = LinearLayout.LayoutParams(0, -2, 1f).apply {
-                setMargins(8, 0, 8, 0)
+                setMargins(6, 0, 6, 0)
             }
             layoutParams = params
             setOnClickListener {
-                abaAtual = abaDestino
-                renderizarAba()
+                if (abaAberta == abaDestino) {
+                    fecharJanela()
+                } else {
+                    abaAberta = abaDestino
+                    painelJanela.visibility = View.VISIBLE
+                    txtLogVivo.visibility = View.GONE
+                    renderizarAba()
+                }
             }
         }
+    }
+
+    private fun fecharJanela() {
+        abaAberta = null
+        painelJanela.visibility = View.GONE
+        txtLogVivo.visibility = View.VISIBLE
     }
 
     private fun atualizarBarraTopo() {
         val e = engine.estado
         val prod = engine.calcularProducaoPorSegundo()
-        txtEraTitulo.text = "⚔️ ${e.eraAtual.titulo.uppercase()}"
-        txtEraDescricao.text = e.eraAtual.descricao
+        txtEraTitulo.text = "👑 ${e.eraAtual.titulo.uppercase()}"
         txtRecursos.text = String.format(
-            "🌾 %.0f (+%.1f/s)   🪵 %.0f (+%.1f/s)\n🪙 %.0f (+%.1f/s)   🪨 %.0f (+%.1f/s)",
+            "🌾 %.0f (+%.1f/s)   🪵 %.0f (+%.1f/s)   🪙 %.0f (+%.1f/s)   🪨 %.0f (+%.1f/s)",
             e.comida, prod["COMIDA"],
             e.madeira, prod["MADEIRA"],
             e.ouro, prod["OURO"],
@@ -190,7 +251,7 @@ class MainActivity : Activity() {
         atualizarBarraTopo()
         containerConteudo.removeAllViews()
 
-        when (abaAtual) {
+        when (abaAberta) {
             "VILA" -> renderizarAbaVila()
             "QUARTEL" -> renderizarAbaQuartel()
             "GUERRA" -> renderizarAbaGuerra()
@@ -208,7 +269,7 @@ class MainActivity : Activity() {
             ) {
                 if (engine.avancarEra()) {
                     atualizarFundoEra()
-                    renderizarAba()
+                    fecharJanela()
                     Toast.makeText(this, "Seu império alcançou a ${proximaEra.titulo}!", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(this, "Recursos insuficientes nos armazéns!", Toast.LENGTH_SHORT).show()
@@ -235,9 +296,10 @@ class MainActivity : Activity() {
                 corBorda = if (desbloqueado) "#5C6B73" else "#3A3F47"
             ) {
                 if (desbloqueado && engine.melhorarConstrucao(construcao)) {
+                    txtLogVivo.text = "🔨 Construção concluída: ${construcao.nome} Nível ${nivel + 1}!"
                     renderizarAba()
                 } else {
-                    Toast.makeText(this, "Não foi possível evoluir esta estrutura.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Recursos insuficientes.", Toast.LENGTH_SHORT).show()
                 }
             }
             containerConteudo.addView(card)
@@ -251,7 +313,7 @@ class MainActivity : Activity() {
             textSize = 14f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.parseColor("#8AB4F8"))
-            setPadding(8, 0, 8, 16)
+            setPadding(8, 0, 8, 12)
         }
         containerConteudo.addView(header)
 
@@ -272,6 +334,7 @@ class MainActivity : Activity() {
                 corBorda = if (desbloqueado) "#8C6D3F" else "#3A3F47"
             ) {
                 if (desbloqueado && engine.recrutarTropa(tropa, 1)) {
+                    txtLogVivo.text = "⚔️ Novo ${tropa.nome} recrutado para a guarnição!"
                     renderizarAba()
                 } else {
                     Toast.makeText(this, "Recursos insuficientes para treinar tropa.", Toast.LENGTH_SHORT).show()
@@ -308,7 +371,12 @@ class MainActivity : Activity() {
         }
 
         val relatorio = engine.executarSaque(alvo, tropasDisponiveis)
-        renderizarAba()
+        fecharJanela()
+        txtLogVivo.text = if (relatorio.vitoria) {
+            "🏆 Exército retornou vitorioso de ${alvo.nomeVila} carregado de recursos!"
+        } else {
+            "🩸 Sobreviventes retornaram após ataque frustrado a ${alvo.nomeVila}."
+        }
 
         val perdasTexto = relatorio.tropasPerdidas.entries.joinToString("\n") {
             "- ${it.key.nome}: ${it.value} baixas"
@@ -338,26 +406,26 @@ class MainActivity : Activity() {
     ): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 20, 24, 20)
-            background = criarCardImperial("#D914181F", corBorda)
+            setPadding(20, 16, 20, 16)
+            background = criarCardImperial("#E6161B24", corBorda)
             val params = LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = 18
+                bottomMargin = 14
             }
             layoutParams = params
         }
 
         val tvTitulo = TextView(this).apply {
             text = titulo
-            textSize = 16f
+            textSize = 15f
             setTypeface(Typeface.SERIF, Typeface.BOLD)
             setTextColor(Color.parseColor("#F4E4BC"))
         }
 
         val tvSub = TextView(this).apply {
             text = subtitulo
-            textSize = 13f
+            textSize = 12f
             setTextColor(Color.parseColor("#C2C9D6"))
-            setPadding(0, 8, 0, 14)
+            setPadding(0, 6, 0, 10)
         }
 
         val btn = Button(this).apply {
@@ -378,8 +446,8 @@ class MainActivity : Activity() {
     private fun criarCardImperial(corFundo: String, corBorda: String): GradientDrawable {
         return GradientDrawable().apply {
             setColor(Color.parseColor(corFundo))
-            setStroke(3, Color.parseColor(corBorda))
-            cornerRadius = 14f
+            setStroke(2, Color.parseColor(corBorda))
+            cornerRadius = 12f
         }
     }
 }
