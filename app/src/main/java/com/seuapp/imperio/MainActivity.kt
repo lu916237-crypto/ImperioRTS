@@ -14,6 +14,7 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.WindowManager
 import android.widget.*
+import kotlin.math.hypot
 
 class MainActivity : Activity() {
 
@@ -33,20 +34,26 @@ class MainActivity : Activity() {
     private var abaAberta: String? = null
     private var contadorTick = 0
 
-    private var escalaCamera = 1.75f
+    // Tamanho real do Mapa Continental Grande (3600 x 2400 px)
+    private val larguraMundo = 3600
+    private val alturaMundo = 2400
+
+    private var escalaCamera = 1.0f
     private var posXCamera = 0f
     private var posYCamera = 0f
+    private var inicioToqueX = 0f
+    private var inicioToqueY = 0f
     private var ultimoToqueX = 0f
     private var ultimoToqueY = 0f
     private var arrastando = false
     private lateinit var scaleDetector: ScaleGestureDetector
 
     private val eventosVisuais = listOf(
-        "🌾 Aldeões colhendo trigo nos campos ao redor da vila...",
-        "🪓 Lenhadores transportando toras pela estrada de terra...",
-        "👁️ Arraste o dedo na tela para explorar os arredores e vigiar inimigos!",
-        "🛡️ Sentinelas patrulhando a entrada principal...",
-        "🐎 Cavalaria rondando as estradas ao redor da cidadela..."
+        "🗺️ Arraste o mapa para explorar Minas de Ouro, Pedreiras e Inimigos ao redor!",
+        "🌾 Aldeões colhendo trigo nos campos ao redor da cidadela...",
+        "👆 Toque em uma Mina ou Acampamento no mapa para enviar expedições!",
+        "🛡️ Sentinelas patrulhando as estradas da vila...",
+        "🐎 Cavalaria rondando o perímetro da cidadela..."
     )
 
     private val loopProducao = object : Runnable {
@@ -62,7 +69,7 @@ class MainActivity : Activity() {
 
             if (contadorTick % 35 == 0) {
                 cityLifeOverlay.dispararInvasaoVisual()
-                txtLogVivo.text = "⚠️ ALERTA: Batedores inimigos avistados avançando pelo leste!"
+                txtLogVivo.text = "⚠️ ALERTA: Saqueadores inimigos marchando pela estrada leste!"
                 txtLogVivo.setTextColor(Color.parseColor("#FF6B6B"))
             } else if (contadorTick % 35 == 8) {
                 txtLogVivo.setTextColor(Color.parseColor("#F4E4BC"))
@@ -82,9 +89,14 @@ class MainActivity : Activity() {
 
         engine = EmpireEngine()
         configurarGestosCamera()
-        construirInterfaceInterativa()
+        construirInterfaceMapaGrande()
         atualizarFundoEra()
         atualizarBarraTopo()
+
+        // Centraliza a câmera na cidade ao iniciar
+        rootLayout.post {
+            centralizarCameraNaCidade()
+        }
 
         handler.post(loopProducao)
     }
@@ -94,10 +106,17 @@ class MainActivity : Activity() {
         handler.removeCallbacks(loopProducao)
     }
 
+    private fun centralizarCameraNaCidade() {
+        escalaCamera = 1.0f
+        posXCamera = (rootLayout.width - larguraMundo) / 2f
+        posYCamera = (rootLayout.height - alturaMundo) / 2f
+        aplicarTransformacaoCamera()
+    }
+
     private fun configurarGestosCamera() {
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                escalaCamera = (escalaCamera * detector.scaleFactor).coerceIn(1.0f, 3.0f)
+                escalaCamera = (escalaCamera * detector.scaleFactor).coerceIn(0.6f, 2.0f)
                 aplicarTransformacaoCamera()
                 return true
             }
@@ -110,6 +129,8 @@ class MainActivity : Activity() {
 
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    inicioToqueX = ev.rawX
+                    inicioToqueY = ev.rawY
                     ultimoToqueX = ev.rawX
                     ultimoToqueY = ev.rawY
                     arrastando = true
@@ -126,6 +147,10 @@ class MainActivity : Activity() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val distMovida = hypot(ev.rawX - inicioToqueX, ev.rawY - inicioToqueY)
+                    if (distMovida < 18f && ev.actionMasked == MotionEvent.ACTION_UP) {
+                        tratarCliqueNoMapa(ev.rawX, ev.rawY)
+                    }
                     arrastando = false
                 }
             }
@@ -133,40 +158,80 @@ class MainActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    private fun tratarCliqueNoMapa(screenX: Float, screenY: Float) {
+        val xNoMundo = (screenX - posXCamera) / escalaCamera
+        val yNoMundo = (screenY - posYCamera) / escalaCamera
+        val xNorm = xNoMundo / larguraMundo.toFloat()
+        val yNorm = yNoMundo / alturaMundo.toFloat()
+
+        val pontoClicado = cityLifeOverlay.verificarToqueNoMapa(xNorm, yNorm)
+        if (pontoClicado != null) {
+            cityLifeOverlay.enviarExpedicaoParaPonto(pontoClicado)
+            if (pontoClicado.tipo == "INIMIGO") {
+                txtLogVivo.text = "⚔️ Cavalaria enviada para atacar ${pontoClicado.titulo}!"
+                Toast.makeText(this, "Cavalaria marchando contra ${pontoClicado.titulo}!", Toast.LENGTH_SHORT).show()
+            } else {
+                when (pontoClicado.tipo) {
+                    "OURO" -> engine.estado.ouro += 75
+                    "PEDRA" -> engine.estado.pedra += 75
+                    "MADEIRA" -> engine.estado.madeira += 100
+                }
+                atualizarBarraTopo()
+                txtLogVivo.text = "📦 Aldeões enviados para coletar em ${pontoClicado.titulo} (+75)!"
+                Toast.makeText(this, "Coletando recursos em ${pontoClicado.titulo}!", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     private fun aplicarTransformacaoCamera() {
-        if (mundoContainer.width == 0 || mundoContainer.height == 0) return
-        val maxDeslocX = (mundoContainer.width * (escalaCamera - 1f)) / 2f
-        val maxDeslocY = (mundoContainer.height * (escalaCamera - 1f)) / 2f
+        val wTela = rootLayout.width.toFloat()
+        val hTela = rootLayout.height.toFloat()
+        if (wTela == 0f || hTela == 0f) return
 
-        posXCamera = posXCamera.coerceIn(-maxDeslocX, maxDeslocX)
-        posYCamera = posYCamera.coerceIn(-maxDeslocY, maxDeslocY)
+        val larguraEscalado = larguraMundo * escalaCamera
+        val alturaEscalado = alturaMundo * escalaCamera
 
+        val minX = wTela - larguraEscalado
+        val minY = hTela - alturaEscalado
+
+        posXCamera = if (minX < 0f) posXCamera.coerceIn(minX, 0f) else (wTela - larguraEscalado) / 2f
+        posYCamera = if (minY < 0f) posYCamera.coerceIn(minY, 0f) else (hTela - alturaEscalado) / 2f
+
+        mundoContainer.pivotX = 0f
+        mundoContainer.pivotY = 0f
         mundoContainer.scaleX = escalaCamera
         mundoContainer.scaleY = escalaCamera
         mundoContainer.translationX = posXCamera
         mundoContainer.translationY = posYCamera
     }
 
-    private fun construirInterfaceInterativa() {
+    private fun construirInterfaceMapaGrande() {
         rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0D0F12"))
+            setBackgroundColor(Color.parseColor("#1D2B1A"))
         }
 
+        // MUNDO GRANDE DE 3600 x 2400 PIXELS
         mundoContainer = FrameLayout(this).apply {
-            scaleX = escalaCamera
-            scaleY = escalaCamera
+            setBackgroundColor(Color.parseColor("#2A3B22")) // Terreno campestre ao redor da cidade
         }
 
+        // Imagem da Cidade centralizada no meio do continente (1600 x 1100 px)
         bgImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
         }
-        mundoContainer.addView(bgImageView, FrameLayout.LayoutParams(-1, -1))
+        val lpCidade = FrameLayout.LayoutParams(1650, 1100).apply {
+            leftMargin = (larguraMundo - 1650) / 2
+            topMargin = (alturaMundo - 1100) / 2
+        }
+        mundoContainer.addView(bgImageView, lpCidade)
 
+        // Camada de estradas, recursos espalhados, aldeões e tropas sobre todo o mapa grande
         cityLifeOverlay = CityLifeOverlayView(this, engine)
-        mundoContainer.addView(cityLifeOverlay, FrameLayout.LayoutParams(-1, -1))
+        mundoContainer.addView(cityLifeOverlay, FrameLayout.LayoutParams(larguraMundo, alturaMundo))
 
-        rootLayout.addView(mundoContainer, FrameLayout.LayoutParams(-1, -1))
+        rootLayout.addView(mundoContainer, FrameLayout.LayoutParams(larguraMundo, alturaMundo))
 
+        // INTERFACE FIXA DO JOGADOR
         val mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 18, 24, 18)
@@ -196,8 +261,7 @@ class MainActivity : Activity() {
         barraTopo.addView(txtEraTitulo)
         barraTopo.addView(txtRecursos)
         mainColumn.addView(barraTopo)
-
-        val areaCentral = FrameLayout(this).apply {
+                val areaCentral = FrameLayout(this).apply {
             val params = LinearLayout.LayoutParams(-1, 0, 1f).apply {
                 topMargin = 14
                 bottomMargin = 14
@@ -219,7 +283,7 @@ class MainActivity : Activity() {
         areaCentral.addView(txtLogVivo)
 
         val btnCentralizar = Button(this).apply {
-            text = "🎯 CENTRALIZAR"
+            text = "🎯 CIDADE"
             textSize = 11f
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(Color.parseColor("#F4E4BC"))
@@ -228,12 +292,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.BOTTOM or Gravity.END
             }
             layoutParams = lp
-            setOnClickListener {
-                escalaCamera = 1.75f
-                posXCamera = 0f
-                posYCamera = 0f
-                aplicarTransformacaoCamera()
-            }
+            setOnClickListener { centralizarCameraNaCidade() }
         }
         areaCentral.addView(btnCentralizar)
 
@@ -453,7 +512,7 @@ class MainActivity : Activity() {
                 subtitulo = desc,
                 textoBotao = "ATACAR E SAQUEAR",
                 corBorda = "#A63A3A"
-            ) {
+                            ) {
                 iniciarAtaqueTotal(alvo)
             }
             containerConteudo.addView(card)
@@ -555,3 +614,7 @@ class MainActivity : Activity() {
         }
     }
 }
+
+
+                
+
