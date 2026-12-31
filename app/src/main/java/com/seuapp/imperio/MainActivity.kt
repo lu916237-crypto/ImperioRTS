@@ -20,13 +20,14 @@ class MainActivity : Activity() {
 
     private lateinit var rootLayout: FrameLayout
     private lateinit var bgImageView: ImageView
+    private lateinit var cityLifeOverlay: CityLifeOverlayView
     private lateinit var txtRecursos: TextView
     private lateinit var txtEraTitulo: TextView
     private lateinit var txtLogVivo: TextView
     private lateinit var painelJanela: LinearLayout
     private lateinit var containerConteudo: LinearLayout
 
-    private var abaAberta: String? = null // null = Visão livre da cidade
+    private var abaAberta: String? = null
     private var contadorTick = 0
 
     private val eventosVisuais = listOf(
@@ -78,20 +79,23 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.parseColor("#0D0F12"))
         }
 
-        // 1. CENÁRIO REALISTA DA CIDADE EM 100% DA TELA E BRILHO TOTAL
+        // 1. CENÁRIO REALISTA DA CIDADE EM 100% DA TELA
         bgImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
             alpha = 1.0f
         }
         rootLayout.addView(bgImageView, FrameLayout.LayoutParams(-1, -1))
 
-        // 2. INTERFACE FLUTUANTE MINIMALISTA
+        // 2. CAMADA VIVA (Aldeões colhendo, soldados patrulhando, cavalos e fumaça)
+        cityLifeOverlay = CityLifeOverlayView(this, engine)
+        rootLayout.addView(cityLifeOverlay, FrameLayout.LayoutParams(-1, -1))
+
+        // 3. INTERFACE FLUTUANTE MINIMALISTA
         val mainColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 18, 24, 18)
         }
 
-        // BARRA SUPERIOR FINA (Recursos + Era)
         val barraTopo = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -117,7 +121,6 @@ class MainActivity : Activity() {
         barraTopo.addView(txtRecursos)
         mainColumn.addView(barraTopo)
 
-        // ÁREA CENTRAL (Fica transparente para ver a cidade, ou abre o menu)
         val areaCentral = FrameLayout(this).apply {
             val params = LinearLayout.LayoutParams(-1, 0, 1f).apply {
                 topMargin = 14
@@ -126,7 +129,6 @@ class MainActivity : Activity() {
             layoutParams = params
         }
 
-        // Letreiro discreto no canto inferior esquerdo mostrando o que acontece na vila
         txtLogVivo = TextView(this).apply {
             text = eventosVisuais[0]
             textSize = 12f
@@ -140,7 +142,6 @@ class MainActivity : Activity() {
         }
         areaCentral.addView(txtLogVivo)
 
-        // JANELA MODAL TRANSLÚCIDA (Abre apenas quando o jogador clica em uma aba)
         painelJanela = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 18, 24, 18)
@@ -176,7 +177,6 @@ class MainActivity : Activity() {
         areaCentral.addView(painelJanela)
         mainColumn.addView(areaCentral)
 
-        // BARRA INFERIOR COMPACTA (3 Botões de Comando)
         val barraInferior = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -280,7 +280,7 @@ class MainActivity : Activity() {
 
         TipoConstrucao.values().forEach { construcao ->
             val desbloqueado = engine.estado.eraAtual.ordinal >= construcao.eraMinima.ordinal
-            val nivel = engine.estado.niveisConstrucoes[construcao] ?: 0
+                        val nivel = engine.estado.niveisConstrucoes[construcao] ?: 0
             val (custoMad, custoPed) = engine.custoConstrucao(construcao)
 
             val info = if (desbloqueado) {
@@ -334,6 +334,7 @@ class MainActivity : Activity() {
                 corBorda = if (desbloqueado) "#8C6D3F" else "#3A3F47"
             ) {
                 if (desbloqueado && engine.recrutarTropa(tropa, 1)) {
+                    cityLifeOverlay.sincronizarExercitoVisual()
                     txtLogVivo.text = "⚔️ Novo ${tropa.nome} recrutado para a guarnição!"
                     renderizarAba()
                 } else {
@@ -371,6 +372,7 @@ class MainActivity : Activity() {
         }
 
         val relatorio = engine.executarSaque(alvo, tropasDisponiveis)
+        cityLifeOverlay.sincronizarExercitoVisual()
         fecharJanela()
         txtLogVivo.text = if (relatorio.vitoria) {
             "🏆 Exército retornou vitorioso de ${alvo.nomeVila} carregado de recursos!"
@@ -451,3 +453,4 @@ class MainActivity : Activity() {
         }
     }
 }
+
