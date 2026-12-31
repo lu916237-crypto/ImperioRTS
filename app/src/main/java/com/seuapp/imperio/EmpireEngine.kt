@@ -1,548 +1,218 @@
 package com.seuapp.imperio
 
-import android.app.Activity
-import android.app.AlertDialog
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.ScaleGestureDetector
-import android.view.View
-import android.view.WindowManager
-import android.widget.*
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.random.Random
 
-class MainActivity : Activity() {
+class EmpireEngine(val estado: EstadoImperio = EstadoImperio()) {
 
-    private lateinit var engine: EmpireEngine
-    private val handler = Handler(Looper.getMainLooper())
+    fun calcularProducaoPorSegundo(): Map<String, Double> {
+        val multEra = estado.eraAtual.multiplicadorProducao
+        val nivelFazenda = estado.niveisConstrucoes[TipoConstrucao.FAZENDA] ?: 0
+        val nivelSerraria = estado.niveisConstrucoes[TipoConstrucao.SERRARIA] ?: 0
+        val nivelOuro = estado.niveisConstrucoes[TipoConstrucao.MINA_OURO] ?: 0
+        val nivelPedra = estado.niveisConstrucoes[TipoConstrucao.PEDREIRA] ?: 0
 
-    private lateinit var rootLayout: FrameLayout
-    private lateinit var mundoContainer: FrameLayout
-    private lateinit var bgImageView: ImageView
-    private lateinit var cityLifeOverlay: CityLifeOverlayView
-    private lateinit var txtRecursos: TextView
-    private lateinit var txtEraTitulo: TextView
-    private lateinit var txtLogVivo: TextView
-    private lateinit var painelJanela: LinearLayout
-    private lateinit var containerConteudo: LinearLayout
-
-    private var abaAberta: String? = null
-    private var contadorTick = 0
-
-    private var escalaCamera = 1.35f
-    private var posXCamera = 0f
-    private var posYCamera = 0f
-    private var ultimoToqueX = 0f
-    private var ultimoToqueY = 0f
-    private var arrastando = false
-    private lateinit var scaleDetector: ScaleGestureDetector
-
-    private val eventosVisuais = listOf(
-        "🌾 Aldeões colhendo trigo nos campos ao redor da muralha...",
-        "🪓 Lenhadores transportando toras para a serraria...",
-        "👁️ Arraste a tela para vigiar as bordas e procurar batedores inimigos!",
-        "🛡️ Sentinelas patrulhando os portões principais da cidadela...",
-        "🐎 Cavalaria rondando as estradas ao redor da vila..."
-    )
-
-    private val loopProducao = object : Runnable {
-        override fun run() {
-            engine.processarTick(1.0)
-            atualizarBarraTopo()
-
-            contadorTick++
-            if (contadorTick % 5 == 0) {
-                val frase = eventosVisuais[(contadorTick / 5) % eventosVisuais.size]
-                txtLogVivo.text = frase
-            }
-
-            if (contadorTick % 35 == 0) {
-                cityLifeOverlay.dispararInvasaoVisual()
-                txtLogVivo.text = "⚠️ ALERTA: Batedores inimigos avistados avançando pelo leste!"
-                txtLogVivo.setTextColor(Color.parseColor("#FF6B6B"))
-            } else if (contadorTick % 35 == 8) {
-                txtLogVivo.setTextColor(Color.parseColor("#F4E4BC"))
-            }
-
-            handler.postDelayed(this, 1000L)
-        }
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_FULLSCREEN,
-            WindowManager.LayoutParams.FLAG_FULLSCREEN
-        )
-
-        engine = EmpireEngine()
-        configurarGestosCamera()
-        construirInterfaceInterativa()
-        atualizarFundoEra()
-        atualizarBarraTopo()
-
-        handler.post(loopProducao)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        handler.removeCallbacks(loopProducao)
-    }
-
-    private fun configurarGestosCamera() {
-        scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                escalaCamera = (escalaCamera * detector.scaleFactor).coerceIn(1.0f, 2.5f)
-                aplicarTransformacaoCamera()
-                return true
-            }
-        })
-    }
-
-    private fun aplicarTransformacaoCamera() {
-        val maxDeslocX = (mundoContainer.width * (escalaCamera - 1f)) / 2f
-        val maxDeslocY = (mundoContainer.height * (escalaCamera - 1f)) / 2f
-
-        posXCamera = posXCamera.coerceIn(-maxDeslocX, maxDeslocX)
-        posYCamera = posYCamera.coerceIn(-maxDeslocY, maxDeslocY)
-
-        mundoContainer.scaleX = escalaCamera
-        mundoContainer.scaleY = escalaCamera
-        mundoContainer.translationX = posXCamera
-        mundoContainer.translationY = posYCamera
-    }
-
-    private fun construirInterfaceInterativa() {
-        rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#0D0F12"))
-        }
-
-        mundoContainer = FrameLayout(this).apply {
-            scaleX = escalaCamera
-            scaleY = escalaCamera
-        }
-
-        bgImageView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-        }
-        mundoContainer.addView(bgImageView, FrameLayout.LayoutParams(-1, -1))
-
-        cityLifeOverlay = CityLifeOverlayView(this, engine)
-        mundoContainer.addView(cityLifeOverlay, FrameLayout.LayoutParams(-1, -1))
-
-        mundoContainer.setOnTouchListener { _, event ->
-            scaleDetector.onTouchEvent(event)
-
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    ultimoToqueX = event.rawX
-                    ultimoToqueY = event.rawY
-                    arrastando = true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (arrastando && !scaleDetector.isInProgress) {
-                        val dx = event.rawX - ultimoToqueX
-                        val dy = event.rawY - ultimoToqueY
-                        posXCamera += dx
-                        posYCamera += dy
-                        aplicarTransformacaoCamera()
-                        ultimoToqueX = event.rawX
-                        ultimoToqueY = event.rawY
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    arrastando = false
-                }
-            }
-            true
-        }
-
-        rootLayout.addView(mundoContainer, FrameLayout.LayoutParams(-1, -1))
-
-        val mainColumn = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 18, 24, 18)
-        }
-
-        val barraTopo = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 12, 24, 12)
-            background = criarCardImperial("#CC10141B", "#C5A059")
-        }
-
-        txtEraTitulo = TextView(this).apply {
-            textSize = 15f
-            setTypeface(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(Color.parseColor("#E5C158"))
-            layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-        }
-
-        txtRecursos = TextView(this).apply {
-            textSize = 13f
-            setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.END
-        }
-
-        barraTopo.addView(txtEraTitulo)
-        barraTopo.addView(txtRecursos)
-        mainColumn.addView(barraTopo)
-
-        val areaCentral = FrameLayout(this).apply {
-            val params = LinearLayout.LayoutParams(-1, 0, 1f).apply {
-                topMargin = 14
-                bottomMargin = 14
-            }
-            layoutParams = params
-        }
-
-        txtLogVivo = TextView(this).apply {
-            text = eventosVisuais[0]
-            textSize = 12f
-            setTextColor(Color.parseColor("#F4E4BC"))
-            setPadding(20, 10, 20, 10)
-            background = criarCardImperial("#CC0D1016", "#6E5630")
-            val lp = FrameLayout.LayoutParams(-2, -2).apply {
-                gravity = Gravity.BOTTOM or Gravity.START
-            }
-            layoutParams = lp
-        }
-        areaCentral.addView(txtLogVivo)
-
-        val btnCentralizar = Button(this).apply {
-            text = "🎯 CENTRALIZAR"
-            textSize = 11f
-            setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(Color.parseColor("#F4E4BC"))
-            background = criarCardImperial("#CC161B24", "#8C6D3F")
-            val lp = FrameLayout.LayoutParams(-2, -2).apply {
-                gravity = Gravity.BOTTOM or Gravity.END
-            }
-            layoutParams = lp
-            setOnClickListener {
-                escalaCamera = 1.35f
-                posXCamera = 0f
-                posYCamera = 0f
-                aplicarTransformacaoCamera()
-            }
-        }
-        areaCentral.addView(btnCentralizar)
-
-        painelJanela = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 18, 24, 18)
-            background = criarCardImperial("#EB12161E", "#C5A059")
-            visibility = View.GONE
-            isClickable = true
-            val lp = FrameLayout.LayoutParams(-1, -1)
-            layoutParams = lp
-        }
-
-        val btnFechar = Button(this).apply {
-            text = "✖ FECHAR E EXPLORAR MAPA"
-            textSize = 12f
-            setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(Color.parseColor("#E5C158"))
-            background = criarCardImperial("#CC1E2530", "#8C6D3F")
-            setOnClickListener { fecharJanela() }
-        }
-        painelJanela.addView(btnFechar)
-
-        val scrollView = ScrollView(this).apply {
-            val params = LinearLayout.LayoutParams(-1, 0, 1f).apply {
-                topMargin = 14
-            }
-            layoutParams = params
-        }
-
-        containerConteudo = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        scrollView.addView(containerConteudo)
-        painelJanela.addView(scrollView)
-
-        areaCentral.addView(painelJanela)
-        mainColumn.addView(areaCentral)
-
-        val barraInferior = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-
-        barraInferior.addView(criarBotaoAba("🏛️ CIDADELA", "VILA"))
-        barraInferior.addView(criarBotaoAba("⚔️ EXÉRCITO", "QUARTEL"))
-        barraInferior.addView(criarBotaoAba("🔥 SAQUEAR MAPA", "GUERRA"))
-
-        mainColumn.addView(barraInferior)
-        rootLayout.addView(mainColumn, FrameLayout.LayoutParams(-1, -1))
-        setContentView(rootLayout)
-    }
-
-    private fun criarBotaoAba(texto: String, abaDestino: String): Button {
-        return Button(this).apply {
-            text = texto
-            textSize = 12f
-            setTypeface(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(Color.parseColor("#F4E4BC"))
-            background = criarCardImperial("#E6161B24", "#A68246")
-            val params = LinearLayout.LayoutParams(0, -2, 1f).apply {
-                setMargins(6, 0, 6, 0)
-            }
-            layoutParams = params
-            setOnClickListener {
-                if (abaAberta == abaDestino) {
-                    fecharJanela()
-                } else {
-                    abaAberta = abaDestino
-                    painelJanela.visibility = View.VISIBLE
-                    txtLogVivo.visibility = View.GONE
-                    renderizarAba()
-                }
-            }
-        }
-    }
-
-    private fun fecharJanela() {
-        abaAberta = null
-        painelJanela.visibility = View.GONE
-        txtLogVivo.visibility = View.VISIBLE
-    }
-
-    private fun atualizarBarraTopo() {
-        val e = engine.estado
-        val prod = engine.calcularProducaoPorSegundo()
-        txtEraTitulo.text = "👑 ${e.eraAtual.titulo.uppercase()}"
-        txtRecursos.text = String.format(
-            "🌾 %.0f (+%.1f/s)   🪵 %.0f (+%.1f/s)   🪙 %.0f (+%.1f/s)   🪨 %.0f (+%.1f/s)",
-            e.comida, prod["COMIDA"],
-            e.madeira, prod["MADEIRA"],
-            e.ouro, prod["OURO"],
-            e.pedra, prod["PEDRA"]
+        return mapOf(
+            "COMIDA" to (nivelFazenda * TipoConstrucao.FAZENDA.producaoPorSegundoBase * multEra),
+            "MADEIRA" to (nivelSerraria * TipoConstrucao.SERRARIA.producaoPorSegundoBase * multEra),
+            "OURO" to (nivelOuro * TipoConstrucao.MINA_OURO.producaoPorSegundoBase * multEra),
+            "PEDRA" to (nivelPedra * TipoConstrucao.PEDREIRA.producaoPorSegundoBase * multEra)
         )
     }
 
-    private fun atualizarFundoEra() {
-        val resId = resources.getIdentifier(
-            engine.estado.eraAtual.imagemFundoResName,
-            "drawable",
-            packageName
-        )
-        if (resId != 0) {
-            bgImageView.setImageResource(resId)
+    fun processarTick(segundosPassados: Double = 1.0) {
+        val prod = calcularProducaoPorSegundo()
+        estado.comida += (prod["COMIDA"] ?: 0.0) * segundosPassados
+        estado.madeira += (prod["MADEIRA"] ?: 0.0) * segundosPassados
+        estado.ouro += (prod["OURO"] ?: 0.0) * segundosPassados
+        estado.pedra += (prod["PEDRA"] ?: 0.0) * segundosPassados
+    }
+
+    fun custoConstrucao(tipo: TipoConstrucao): Pair<Int, Int> {
+        val nivelAtual = estado.niveisConstrucoes[tipo] ?: 0
+        val fator = 1.45.pow(nivelAtual.toDouble())
+        val madeiraNecessaria = (tipo.custoBaseMadeira * fator).roundToInt()
+        val pedraNecessaria = (tipo.custoBasePedra * fator).roundToInt()
+        return Pair(madeiraNecessaria, pedraNecessaria)
+    }
+
+    fun melhorarConstrucao(tipo: TipoConstrucao): Boolean {
+        if (estado.eraAtual.ordinal < tipo.eraMinima.ordinal) return false
+        val (custoMadeira, custoPedra) = custoConstrucao(tipo)
+
+        if (estado.madeira >= custoMadeira && estado.pedra >= custoPedra) {
+            estado.madeira -= custoMadeira
+            estado.pedra -= custoPedra
+            val nivelAtual = estado.niveisConstrucoes[tipo] ?: 0
+            estado.niveisConstrucoes[tipo] = nivelAtual + 1
+            return true
+        }
+        return false
+    }
+
+    fun avancarEra(): Boolean {
+        val proxima = estado.eraAtual.proximaEra() ?: return false
+        if (estado.comida >= proxima.custoComida &&
+            estado.madeira >= proxima.custoMadeira &&
+            estado.ouro >= proxima.custoOuro &&
+            estado.pedra >= proxima.custoPedra
+        ) {
+            estado.comida -= proxima.custoComida
+            estado.madeira -= proxima.custoMadeira
+            estado.ouro -= proxima.custoOuro
+            estado.pedra -= proxima.custoPedra
+            estado.eraAtual = proxima
+            return true
+        }
+        return false
+    }
+
+    fun recrutarTropa(tipo: TipoTropa, quantidade: Int = 1): Boolean {
+        if (estado.eraAtual.ordinal < tipo.eraMinima.ordinal) return false
+        val totalComida = tipo.custoComida * quantidade
+        val totalMadeira = tipo.custoMadeira * quantidade
+        val totalOuro = tipo.custoOuro * quantidade
+
+        if (estado.comida >= totalComida && estado.madeira >= totalMadeira && estado.ouro >= totalOuro) {
+            estado.comida -= totalComida
+            estado.madeira -= totalMadeira
+            estado.ouro -= totalOuro
+            estado.exercito[tipo] = (estado.exercito[tipo] ?: 0) + quantidade
+            return true
+        }
+        return false
+    }
+
+    fun calcularBonusDefesaVila(): Int {
+        val nivelMuralha = estado.niveisConstrucoes[TipoConstrucao.MURALHA] ?: 0
+        val nivelTorre = estado.niveisConstrucoes[TipoConstrucao.TORRE_VIGIA] ?: 0
+        return (nivelMuralha * TipoConstrucao.MURALHA.bonusDefesaBase) +
+               (nivelTorre * TipoConstrucao.TORRE_VIGIA.bonusDefesaBase)
+    }
+
+    fun executarSaque(alvo: AlvoSaque, tropasEnviadas: Map<TipoTropa, Int>): RelatorioBatalha {
+        tropasEnviadas.forEach { (tipo, qtd) ->
+            val atual = estado.exercito[tipo] ?: 0
+            estado.exercito[tipo] = max(0, atual - qtd)
+        }
+
+        var poderAtaqueTotal = 0.0
+        val defLanceiros = alvo.guarnicaoDefesa[TipoTropa.LANCEIRO] ?: 0
+        val defArqueiros = alvo.guarnicaoDefesa[TipoTropa.ARQUEIRO] ?: 0
+        val defCavaleiros = alvo.guarnicaoDefesa[TipoTropa.CAVALEIRO] ?: 0
+
+        tropasEnviadas.forEach { (tipo, qtd) ->
+            var bonusTatico = 1.0
+            if (tipo == TipoTropa.CAVALEIRO && defArqueiros > 0) bonusTatico = 1.35
+            if (tipo == TipoTropa.ARQUEIRO && defLanceiros > 0) bonusTatico = 1.35
+            if (tipo == TipoTropa.LANCEIRO && defCavaleiros > 0) bonusTatico = 1.35
+            poderAtaqueTotal += qtd * tipo.ataque * bonusTatico
+        }
+
+        var poderDefesaBase = 0.0
+        alvo.guarnicaoDefesa.forEach { (tipo, qtd) ->
+            poderDefesaBase += qtd * tipo.defesa
+        }
+        val multiplicadorMuralha = 1.0 + (alvo.bonusMuralhaPercentual / 100.0)
+        val poderDefesaTotal = max(10.0, poderDefesaBase * multiplicadorMuralha)
+
+        val vitoria = poderAtaqueTotal > poderDefesaTotal
+        val proporcaoPerdasAtacante = if (vitoria) {
+            min(0.65, (poderDefesaTotal / max(1.0, poderAtaqueTotal)) * 0.6)
         } else {
-            bgImageView.setBackgroundColor(Color.parseColor("#1B222C"))
-        }
-    }
-
-    private fun renderizarAba() {
-        atualizarBarraTopo()
-        containerConteudo.removeAllViews()
-
-        when (abaAberta) {
-            "VILA" -> renderizarAbaVila()
-            "QUARTEL" -> renderizarAbaQuartel()
-            "GUERRA" -> renderizarAbaGuerra()
-        }
-    }
-
-    private fun renderizarAbaVila() {
-        val proximaEra = engine.estado.eraAtual.proximaEra()
-        if (proximaEra != null) {
-            val cardEra = criarPainelItem(
-                titulo = "🏛️ AVANÇAR PARA: ${proximaEra.titulo.uppercase()}",
-                subtitulo = "Multiplica toda a produção por ${proximaEra.multiplicadorProducao}x e transforma sua cidade.\nCusto: ${proximaEra.custoComida} Comida | ${proximaEra.custoMadeira} Madeira | ${proximaEra.custoOuro} Ouro | ${proximaEra.custoPedra} Pedra",
-                textoBotao = "EVOLUIR ERA",
-                corBorda = "#E5C158"
-            ) {
-                if (engine.avancarEra()) {
-                    atualizarFundoEra()
-                    fecharJanela()
-                    Toast.makeText(this, "Seu império alcançou a ${proximaEra.titulo}!", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "Recursos insuficientes nos armazéns!", Toast.LENGTH_SHORT).show()
-                }
-            }
-            containerConteudo.addView(cardEra)
+            Random.nextDouble(0.75, 0.95)
         }
 
-        TipoConstrucao.values().forEach { construcao ->
-            val desbloqueado = engine.estado.eraAtual.ordinal >= construcao.eraMinima.ordinal
-            val nivel = engine.estado.niveisConstrucoes[construcao] ?: 0
-            val (custoMad, custoPed) = engine.custoConstrucao(construcao)
+        val tropasPerdidas = mutableMapOf<TipoTropa, Int>()
+        var capacidadeCargaTotal = 0
 
-            val info = if (desbloqueado) {
-                "Nível atual: $nivel | Custo: $custoMad Madeira, $custoPed Pedra"
-            } else {
-                "🔒 Requer ${construcao.eraMinima.titulo}"
-            }
+        tropasEnviadas.forEach { (tipo, qtd) ->
+            val perdidos = (qtd * proporcaoPerdasAtacante).roundToInt()
+            val sobreviventes = max(0, qtd - perdidos)
+            tropasPerdidas[tipo] = perdidos
 
-            val card = criarPainelItem(
-                titulo = "${construcao.nome} (Nv. $nivel)",
-                subtitulo = info,
-                textoBotao = if (desbloqueado) "CONSTRUIR" else "BLOQUEADO",
-                corBorda = if (desbloqueado) "#5C6B73" else "#3A3F47"
-            ) {
-                if (desbloqueado && engine.melhorarConstrucao(construcao)) {
-                    txtLogVivo.text = "🔨 Construção concluída: ${construcao.nome} Nível ${nivel + 1}!"
-                    renderizarAba()
-                } else {
-                    Toast.makeText(this, "Recursos insuficientes.", Toast.LENGTH_SHORT).show()
-                }
-            }
-            containerConteudo.addView(card)
-        }
-    }
-
-    private fun renderizarAbaQuartel() {
-        val bonusDef = engine.calcularBonusDefesaVila()
-        val header = TextView(this).apply {
-            text = "🛡️ Defesa da Muralha da Cidade: +$bonusDef%"
-            textSize = 14f
-            setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(Color.parseColor("#8AB4F8"))
-            setPadding(8, 0, 8, 12)
-        }
-        containerConteudo.addView(header)
-
-        TipoTropa.values().forEach { tropa ->
-            val desbloqueado = engine.estado.eraAtual.ordinal >= tropa.eraMinima.ordinal
-            val qtdAtual = engine.estado.exercito[tropa] ?: 0
-
-            val desc = if (desbloqueado) {
-                "No Quartel: $qtdAtual | Ataque: ${tropa.ataque} | Defesa: ${tropa.defesa} | Saque: ${tropa.capacidadeSaque}\nCusto: ${tropa.custoComida} Comida, ${tropa.custoMadeira} Madeira, ${tropa.custoOuro} Ouro"
-            } else {
-                "🔒 Desbloqueia na ${tropa.eraMinima.titulo}"
-            }
-
-            val card = criarPainelItem(
-                titulo = "⚔️ ${tropa.nome} ($qtdAtual)",
-                subtitulo = desc,
-                textoBotao = if (desbloqueado) "RECRUTAR +1" else "BLOQUEADO",
-                corBorda = if (desbloqueado) "#8C6D3F" else "#3A3F47"
-            ) {
-                if (desbloqueado && engine.recrutarTropa(tropa, 1)) {
-                    cityLifeOverlay.sincronizarExercitoVisual()
-                    txtLogVivo.text = "⚔️ Novo ${tropa.nome} recrutado para a guarnição!"
-                    renderizarAba()
-                } else {
-                    Toast.makeText(this, "Recursos insuficientes para treinar tropa.", Toast.LENGTH_SHORT).show()
-                }
-            }
-            containerConteudo.addView(card)
-        }
-    }
-
-    private fun renderizarAbaGuerra() {
-        val alvos = engine.gerarAlvosMapa()
-        alvos.forEach { alvo ->
-            val desc = "Comandante: ${alvo.comandante} (${alvo.era.titulo})\n" +
-                    "Cofres estimados: 🌾${alvo.comidaDisponivel}  🪵${alvo.madeiraDisponivel}  🪙${alvo.ouroDisponivel}  🪨${alvo.pedraDisponivel}\n" +
-                    "Muralha inimiga: +${alvo.bonusMuralhaPercentual}% Defesa"
-
-            val card = criarPainelItem(
-                titulo = "🔥 ${alvo.nomeVila}",
-                subtitulo = desc,
-                textoBotao = "ATACAR E SAQUEAR",
-                corBorda = "#A63A3A"
-            ) {
-                iniciarAtaqueTotal(alvo)
-            }
-            containerConteudo.addView(card)
-        }
-    }
-
-    private fun iniciarAtaqueTotal(alvo: AlvoSaque) {
-        val tropasDisponiveis = engine.estado.exercito.filter { it.value > 0 }
-        if (tropasDisponiveis.isEmpty()) {
-            Toast.makeText(this, "Você não possui tropas no quartel para atacar!", Toast.LENGTH_SHORT).show()
-            return
+            estado.exercito[tipo] = (estado.exercito[tipo] ?: 0) + sobreviventes
+            capacidadeCargaTotal += sobreviventes * tipo.capacidadeSaque
         }
 
-        val relatorio = engine.executarSaque(alvo, tropasDisponiveis)
-        cityLifeOverlay.sincronizarExercitoVisual()
-        fecharJanela()
-        txtLogVivo.text = if (relatorio.vitoria) {
-            "🏆 Exército retornou vitorioso de ${alvo.nomeVila} carregado de recursos!"
+        var comidaRoubada = 0
+        var madeiraRoubada = 0
+        var ouroRoubado = 0
+        var pedraRoubada = 0
+
+        if (vitoria && capacidadeCargaTotal > 0) {
+            val cotaPorRecurso = capacidadeCargaTotal / 4
+
+            comidaRoubada = min(alvo.comidaDisponivel, cotaPorRecurso)
+            madeiraRoubada = min(alvo.madeiraDisponivel, cotaPorRecurso)
+            ouroRoubado = min(alvo.ouroDisponivel, cotaPorRecurso)
+            pedraRoubada = min(alvo.pedraDisponivel, cotaPorRecurso)
+
+            alvo.comidaDisponivel -= comidaRoubada
+            alvo.madeiraDisponivel -= madeiraRoubada
+            alvo.ouroDisponivel -= ouroRoubado
+            alvo.pedraDisponivel -= pedraRoubada
+
+            estado.comida += comidaRoubada
+            estado.madeira += madeiraRoubada
+            estado.ouro += ouroRoubado
+            estado.pedra += pedraRoubada
+        }
+
+        val textoResumo = if (vitoria) {
+            "VITÓRIA! Suas forças romperam as defesas de ${alvo.nomeVila} e saquearam os armazéns."
         } else {
-            "🩸 Sobreviventes retornaram após ataque frustrado a ${alvo.nomeVila}."
+            "DERROTA! As muralhas de ${alvo.nomeVila} resistiram e seu exército recuou com pesadas baixas."
         }
 
-        val perdasTexto = relatorio.tropasPerdidas.entries.joinToString("\n") {
-            "- ${it.key.nome}: ${it.value} baixas"
-        }
-
-        val mensagem = "${relatorio.resumoTexto}\n\n" +
-                "📦 RECURSOS SAQUEADOS:\n" +
-                "🌾 Comida: +${relatorio.comidaSaqueada}\n" +
-                "🪵 Madeira: +${relatorio.madeiraSaqueada}\n" +
-                "🪙 Ouro: +${relatorio.ouroSaqueado}\n" +
-                "🪨 Pedra: +${relatorio.pedraSaqueada}\n\n" +
-                "💀 RELATÓRIO DE BAIXAS:\n$perdasTexto"
-
-        AlertDialog.Builder(this)
-            .setTitle(if (relatorio.vitoria) "🏆 RELATÓRIO DE VITÓRIA" else "🩸 RELATÓRIO DE DERROTA")
-            .setMessage(mensagem)
-            .setPositiveButton("VOLTAR AO COMANDO", null)
-            .show()
+        return RelatorioBatalha(
+            vitoria = vitoria,
+            alvoNome = alvo.nomeVila,
+            tropasEnviadas = tropasEnviadas,
+            tropasPerdidas = tropasPerdidas,
+            comidaSaqueada = comidaRoubada,
+            madeiraSaqueada = madeiraRoubada,
+            ouroSaqueado = ouroRoubado,
+            pedraSaqueada = pedraRoubada,
+            resumoTexto = textoResumo
+        )
     }
 
-    private fun criarPainelItem(
-        titulo: String,
-        subtitulo: String,
-        textoBotao: String,
-        corBorda: String,
-        onClick: () -> Unit
-    ): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(20, 16, 20, 16)
-            background = criarCardImperial("#E6161B24", corBorda)
-            val params = LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = 14
-            }
-            layoutParams = params
-        }
-
-        val tvTitulo = TextView(this).apply {
-            text = titulo
-            textSize = 15f
-            setTypeface(Typeface.SERIF, Typeface.BOLD)
-            setTextColor(Color.parseColor("#F4E4BC"))
-        }
-
-        val tvSub = TextView(this).apply {
-            text = subtitulo
-            textSize = 12f
-            setTextColor(Color.parseColor("#C2C9D6"))
-            setPadding(0, 6, 0, 10)
-        }
-
-        val btn = Button(this).apply {
-            text = textoBotao
-            textSize = 12f
-            setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(Color.WHITE)
-            background = criarCardImperial("#CC2A3342", corBorda)
-            setOnClickListener { onClick() }
-        }
-
-        box.addView(tvTitulo)
-        box.addView(tvSub)
-        box.addView(btn)
-        return box
-    }
-
-    private fun criarCardImperial(corFundo: String, corBorda: String): GradientDrawable {
-        return GradientDrawable().apply {
-            setColor(Color.parseColor(corFundo))
-            setStroke(2, Color.parseColor(corBorda))
-            cornerRadius = 12f
-        }
+    fun gerarAlvosMapa(): List<AlvoSaque> {
+        return listOf(
+            AlvoSaque(
+                id = "vila_1",
+                nomeVila = "Aldeia de Vale Verde",
+                comandante = "Barão Aldric",
+                era = Era.IDADE_DAS_TREVAS,
+                distanciaMultiplicador = 1.0,
+                comidaDisponivel = 350, madeiraDisponivel = 300, ouroDisponivel = 80, pedraDisponivel = 40,
+                guarnicaoDefesa = mapOf(TipoTropa.LANCEIRO to 4),
+                bonusMuralhaPercentual = 0
+            ),
+            AlvoSaque(
+                id = "vila_2",
+                nomeVila = "Forte da Encosta",
+                comandante = "Lorde Vane",
+                era = Era.ERA_FEUDAL,
+                distanciaMultiplicador = 1.5,
+                comidaDisponivel = 800, madeiraDisponivel = 700, ouroDisponivel = 350, pedraDisponivel = 250,
+                guarnicaoDefesa = mapOf(TipoTropa.LANCEIRO to 10, TipoTropa.ARQUEIRO to 6),
+                bonusMuralhaPercentual = 15
+            ),
+            AlvoSaque(
+                id = "vila_3",
+                nomeVila = "Cidadela de Pedra Negra",
+                comandante = "Duque Kaelen",
+                era = Era.ERA_DOS_CASTELOS,
+                distanciaMultiplicador = 2.2,
+                comidaDisponivel = 2200, madeiraDisponivel = 1800, ouroDisponivel = 1400, pedraDisponivel = 1100,
+                guarnicaoDefesa = mapOf(TipoTropa.LANCEIRO to 15, TipoTropa.ARQUEIRO to 15, TipoTropa.CAVALEIRO to 8),
+                bonusMuralhaPercentual = 40
+            )
+        )
     }
 }
