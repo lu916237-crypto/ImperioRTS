@@ -345,9 +345,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun renderizarAbaGuerra() {
-        val alvos = engine.gerarAlvosMapa()
-        alvos.forEach { alvo ->
+        private fun renderizarAbaGuerra() {
+        val alvos: List<AlvoSaque> = engine.gerarAlvosMapa()
+        for (alvo in alvos) {
             val desc = "Comandante: ${alvo.comandante} (${alvo.era.titulo})\n" +
                     "Cofres estimados: 🌾${alvo.comidaDisponivel}  🪵${alvo.madeiraDisponivel}  🪙${alvo.ouroDisponivel}  🪨${alvo.pedraDisponivel}\n" +
                     "Muralha inimiga: +${alvo.bonusMuralhaPercentual}% Defesa"
@@ -365,7 +365,11 @@ class MainActivity : Activity() {
     }
 
     private fun iniciarAtaqueTotal(alvo: AlvoSaque) {
-        val tropasDisponiveis = engine.estado.exercito.filter { it.value > 0 }
+        val tropasDisponiveis = mutableMapOf<TipoTropa, Int>()
+        for ((tropa, qtd) in engine.estado.exercito) {
+            if (qtd > 0) tropasDisponiveis[tropa] = qtd
+        }
+
         if (tropasDisponiveis.isEmpty()) {
             Toast.makeText(this, "Você não possui tropas no quartel para atacar!", Toast.LENGTH_SHORT).show()
             return
@@ -380,9 +384,12 @@ class MainActivity : Activity() {
             "🩸 Sobreviventes retornaram após ataque frustrado a ${alvo.nomeVila}."
         }
 
-        val perdasTexto = relatorio.tropasPerdidas.entries.joinToString("\n") {
-            "- ${it.key.nome}: ${it.value} baixas"
+        val sbPerdas = StringBuilder()
+        for ((tropa, baixas) in relatorio.tropasPerdidas) {
+            sbPerdas.append("- ${tropa.nome}: $baixas baixas\n")
         }
+        val perdasTexto = sbPerdas.toString()
+
 
         val mensagem = "${relatorio.resumoTexto}\n\n" +
                 "📦 RECURSOS SAQUEADOS:\n" +
