@@ -109,10 +109,10 @@ enum class TipoTropa(
 // 4. ESTADO DO JOGADOR (Salvo no celular e pronto para sincronizar online)
 data class EstadoImperio(
     var eraAtual: Era = Era.IDADE_DAS_TREVAS,
-    var comida: Double = 200.0,
-    var madeira: Double = 200.0,
-    var ouro: Double = 50.0,
-    var pedra: Double = 50.0,
+    var comida: Double = 999999.0,
+    var madeira: Double = 999999.0,
+    var ouro: Double = 999999.0,
+    var pedra: Double = 999999.0,
     val niveisConstrucoes: MutableMap<TipoConstrucao, Int> = mutableMapOf(
         TipoConstrucao.FAZENDA to 1,
         TipoConstrucao.SERRARIA to 1,
